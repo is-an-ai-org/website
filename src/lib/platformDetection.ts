@@ -11,13 +11,13 @@ export interface PlatformGuidance {
 }
 
 const PLATFORM_PATTERNS = {
-  vercel: /^.+\.vercel\.app$|^cname\.vercel-dns\.com$/i,
+  vercel: /^.+\.vercel\.app$|^cname\.vercel-dns\.com$|^[a-z0-9]+\.vercel-dns-\d+\.com$/i,
   cloudflare: /^.+\.pages\.dev$/i,
   github: /^.+\.github\.io$/i,
   netlify: /^.+\.netlify\.app$/i,
 } as const;
 
-// Function to check if a URL points to Vercel (for PSL warning)
+// Function to check if a CNAME target points to Vercel (for setup guidance)
 export const isVercelTarget = (target: string): boolean => {
   const cleanTarget = target.trim().toLowerCase();
   return PLATFORM_PATTERNS.vercel.test(cleanTarget);
@@ -33,7 +33,7 @@ export const detectPlatform = (
       platform: "Vercel",
       icon: "▲",
       iconBg: "bg-red-500",
-      message: PSL_GUIDANCE_MESSAGES.VERCEL_NOT_SUPPORTED,
+      message: PSL_GUIDANCE_MESSAGES.VERCEL_SETUP,
       steps: PSL_GUIDANCE_MESSAGES.VERCEL_STEPS,
       docsSection: "examples",
     };

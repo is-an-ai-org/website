@@ -56,20 +56,10 @@ const PlatformGuidanceModal = NiceModal.create<PlatformGuidanceModalProps>(
           </div>
 
           <div className="space-y-4">
-            <div
-              className={`${
-                guidance.platform === "Vercel"
-                  ? "bg-white/60 border border-bp-accent/60"
-                  : "bg-white/60 border border-bp-accent/60"
-              }  p-4`}
-            >
+            <div className="bg-white/60 border border-bp-accent/60 p-4">
               <div className="flex items-start">
                 <svg
-                  className={`w-5 h-5 ${
-                    guidance.platform === "Vercel"
-                      ? "text-bp-accent"
-                      : "text-bp-accent"
-                  } mr-2 mt-0.5 flex-shrink-0`}
+                  className="w-5 h-5 text-bp-accent mr-2 mt-0.5 flex-shrink-0"
                   fill="currentColor"
                   viewBox="0 0 20 20"
                 >
@@ -80,24 +70,10 @@ const PlatformGuidanceModal = NiceModal.create<PlatformGuidanceModalProps>(
                   />
                 </svg>
                 <div>
-                  <h4
-                    className={`${
-                      guidance.platform === "Vercel"
-                        ? "text-bp-accent"
-                        : "text-bp-ink"
-                    } font-medium mb-1`}
-                  >
-                    {guidance.platform === "Vercel"
-                      ? PSL_WARNINGS.UNSUPPORTED_PLATFORM
-                      : PSL_WARNINGS.ADDITIONAL_SETUP_REQUIRED}
+                  <h4 className="text-bp-ink font-medium mb-1">
+                    {PSL_WARNINGS.ADDITIONAL_SETUP_REQUIRED}
                   </h4>
-                  <p
-                    className={`${
-                      guidance.platform === "Vercel"
-                        ? "text-bp-accent"
-                        : "text-bp-accent"
-                    } text-sm`}
-                  >
+                  <p className="text-bp-accent text-sm">
                     {guidance.message}
                   </p>
                 </div>
@@ -145,22 +121,14 @@ const PlatformGuidanceModal = NiceModal.create<PlatformGuidanceModalProps>(
                 onClick={() => modal.remove()}
                 className="flex-1 px-4 py-2 border border-bp-ink/60 text-bp-ink hover:bg-bp-paper transition-colors text-sm font-medium"
               >
-                {guidance.platform === "Vercel"
-                  ? PSL_WARNINGS.CONFIRM
-                  : PSL_WARNINGS.GOT_IT}
+                {PSL_WARNINGS.GOT_IT}
               </button>
               {onViewDocs && (
                 <button
                   onClick={handleViewDocs}
-                  className={`flex-1 px-4 py-2 ${
-                    guidance.platform === "Vercel"
-                      ? "bg-bp-accent hover:bg-bp-accent"
-                      : "bg-blue-600 hover:bg-blue-700"
-                  } text-white  transition-colors text-sm font-medium`}
+                  className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white transition-colors text-sm font-medium"
                 >
-                  {guidance.platform === "Vercel"
-                    ? PSL_WARNINGS.VIEW_SUPPORTED_PLATFORMS
-                    : PSL_WARNINGS.VIEW_DETAILED_GUIDE}
+                  {PSL_WARNINGS.VIEW_DETAILED_GUIDE}
                 </button>
               )}
             </div>
