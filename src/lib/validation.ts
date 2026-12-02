@@ -2,7 +2,7 @@ import { DNSRecord } from "@/types/api";
 
 // ===== Vendor subdomain validation =====
 
-const VENDOR_PATTERN = /^_([a-z0-9]+)\.[a-zA-Z0-9][a-zA-Z0-9.-]*$/;
+const VENDOR_PATTERN = /^_([a-z0-9]+(?:-[a-z0-9]+)*)\.[a-zA-Z0-9][a-zA-Z0-9.-]*$/;
 
 export const isVendorSubdomain = (name: string): boolean => {
   return VENDOR_PATTERN.test(name);
@@ -17,7 +17,7 @@ export const getBaseSubdomain = (name: string): string | null => {
   if (!isVendorSubdomain(name)) {
     return null;
   }
-  return name.replace(/^_[a-z0-9]+\./i, "");
+  return name.replace(/^_[a-z0-9-]+\./i, "");
 };
 
 export const validateSubdomainName = (
