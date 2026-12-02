@@ -133,14 +133,14 @@ const EditSubdomainModal = NiceModal.create<EditSubdomainModalProps>(
       } else {
         updatedRecords[index] = { ...updatedRecords[index], value };
 
-        // Check for Vercel CNAME target and show PSL warning
+        // Check for Vercel CNAME target and show setup guidance
         if (
           field === "value" &&
           updatedRecords[index].type === "CNAME" &&
           value.trim()
         ) {
           if (isVercelTarget(value)) {
-            setVendorWarning(PSL_WARNINGS.VERCEL_NOT_SUPPORTED);
+            setVendorWarning(PSL_WARNINGS.VERCEL_SETUP);
           } else {
             setVendorWarning(null);
           }
@@ -467,7 +467,7 @@ const EditSubdomainModal = NiceModal.create<EditSubdomainModalProps>(
               </div>
             )}
 
-            {/* PSL Warning (Vercel CNAME) */}
+            {/* Vercel setup guidance (Vercel CNAME) */}
             {vendorWarning && <PSLWarning message={vendorWarning} />}
 
             {/* Error Display */}

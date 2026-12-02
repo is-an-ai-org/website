@@ -197,19 +197,19 @@ const DocsPage = () => {
       iconBg: "bg-red-500",
       steps: [
         {
-          title: "❌ Not Currently Supported",
-          code: "Vercel requires PSL (Public Suffix List) enlisted domains",
+          title: "1. Add the domain in Vercel",
+          code: "Project → Settings → Domains → Add: my-project.is-an.ai",
         },
         {
-          title: "Why it doesn't work:",
-          code: "is-an.ai is not in the PSL, so Vercel cannot issue SSL certificates",
+          title: "2. Register the DNS target Vercel shows (not *.vercel.app)",
+          code: "my-project.is-an.ai → xxxx.vercel-dns-017.com (CNAME)",
         },
         {
-          title: "Alternative:",
-          code: "Use other platforms like Cloudflare Pages, Netlify, or GitHub Pages",
+          title: "3. If Vercel asks to verify ownership, add its TXT value",
+          code: "_vercel.my-project.is-an.ai → vc-domain-verify=my-project.is-an.ai,... (TXT)",
         },
       ],
-      note: "⚠️ Currently unsupported due to PSL requirements",
+      note: "🔐 Vercel checks _vercel.is-an.ai, so every _vercel.{subdomain} record is published there",
     },
     {
       name: "Cloudflare Pages",
@@ -660,23 +660,6 @@ const DocsPage = () => {
           <h2 className="text-2xl font-bold text-bp-ink">
             Deploy with Popular Platforms
           </h2>
-
-          <div className="border-2 border-bp-accent bg-white/70 p-6">
-            <h3 className="font-semibold text-bp-accent mb-3">
-              ⚠️ Important: PSL Limitations
-            </h3>
-            <p className="text-bp-ink text-sm mb-3">
-              Some platforms require domains to be listed in the{""}
-              <strong>Public Suffix List (PSL)</strong> to issue SSL
-              certificates or provide custom domain features.
-            </p>
-            <p className="text-bp-ink text-sm">
-              <strong>is-an.ai</strong> is not currently in the PSL, which means
-              platforms like <strong>Vercel</strong> cannot be used with our
-              subdomains. We're working on PSL enrollment, but for now, please
-              use the supported platforms below.
-            </p>
-          </div>
 
           <div className="space-y-6">
             {platforms.map((platform) => (
