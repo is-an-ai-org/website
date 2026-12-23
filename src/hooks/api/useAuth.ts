@@ -21,6 +21,72 @@ interface UseAuthReturn {
   clearError: () => void;
 }
 
+// The nonce of the login this tab started. The callback only accepts a token
+// that comes back with it, so a link carrying someone else's token is refused.
+const OAUTH_NONCE_KEY = "oauth_nonce";
+
+const readStoredNonce = (): string | null => {
+  try {
+    return sessionStorage.getItem(OAUTH_NONCE_KEY);
+  } catch {
+    return null;
+  }
+};
+
+const clearStoredNonce = (): void => {
+  try {
+    sessionStorage.removeItem(OAUTH_NONCE_KEY);
+  } catch {
+    // Storage unavailable: nothing to clear.
+  }
+};
+
+const createNonce = (): string => {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+};
+
+type OAuthCallbackResult = { user: User } | { error: string };
+
+// Several components call useAuth at once, but the nonce can be spent only
+// once, so each callback fragment is processed once and the result shared.
+const oauthCallbackResults = new Map<string, OAuthCallbackResult>();
+
+const consumeOAuthCallback = (hash: string): OAuthCallbackResult => {
+  const cached = oauthCallbackResults.get(hash);
+  if (cached) return cached;
+
+  // The API puts the token in the fragment so it never reaches a server log
+  // or a Referer header.
+  const params = new URLSearchParams(hash.replace(/^#/, ""));
+  const token = params.get("token");
+  const encodedUser = params.get("user");
+  const nonce = params.get("nonce");
+  const expectedNonce = readStoredNonce();
+  clearStoredNonce();
+  window.history.replaceState({}, document.title, window.location.pathname);
+
+  let result: OAuthCallbackResult;
+  if (!token || !encodedUser) {
+    result = { error: "Invalid OAuth callback - missing token or user data" };
+  } else if (!nonce || !expectedNonce || nonce !== expectedNonce) {
+    result = {
+      error: "This sign-in link was not started from this browser. Please sign in again.",
+    };
+  } else {
+    try {
+      const user = JSON.parse(encodedUser) as User;
+      localStorage.setItem(AUTH_TOKEN_KEY, token);
+      result = { user };
+    } catch (err) {
+      result = { error: `Failed to process OAuth callback: ${err}` };
+    }
+  }
+
+  oauthCallbackResults.set(hash, result);
+  return result;
+};
+
 // Auth query key
 const authKeys = {
   user: ["auth", "user"] as const,
@@ -75,35 +141,33 @@ export const useAuth = (): UseAuthReturn => {
   }, [queryClient]);
 
   const login = useCallback(() => {
-    window.location.href = `${API_BASE_URL}${API_ENDPOINTS.GITHUB_AUTH}`;
+    const nonce = createNonce();
+    try {
+      sessionStorage.setItem(OAUTH_NONCE_KEY, nonce);
+    } catch {
+      setError("Login needs session storage. Allow site data and try again.");
+      return;
+    }
+    window.location.href = `${API_BASE_URL}${API_ENDPOINTS.GITHUB_AUTH}?nonce=${nonce}`;
   }, []);
 
   const handleOAuthCallback = useCallback(() => {
-    const urlParams = new URLSearchParams(location.search);
-    const token = urlParams.get("token");
-    const encodedUser = urlParams.get("user");
+    if (new URLSearchParams(location.search).get("error")) {
+      // Shown by the error effect below.
+      return;
+    }
 
-    if (!token || !encodedUser) {
-      setError("Invalid OAuth callback - missing token or user data");
+    const result = consumeOAuthCallback(location.hash);
+    if ("error" in result) {
+      setError(result.error);
       setIsCallbackLoading(false);
       return;
     }
 
-    try {
-      localStorage.setItem(AUTH_TOKEN_KEY, token);
-
-      const userInfo = JSON.parse(decodeURIComponent(encodedUser));
-
-      // Update React Query cache
-      queryClient.setQueryData(authKeys.user, userInfo);
-
-      window.history.replaceState({}, document.title, ROUTES.DASHBOARD);
-    } catch (err) {
-      setError(`Failed to process OAuth callback: ${err}`);
-    } finally {
-      setIsCallbackLoading(false);
-    }
-  }, [location.search, queryClient]);
+    queryClient.setQueryData(authKeys.user, result.user);
+    window.history.replaceState({}, document.title, ROUTES.DASHBOARD);
+    setIsCallbackLoading(false);
+  }, [location.hash, location.search, queryClient]);
 
   useEffect(() => {
     if (location.pathname === "/auth/callback") {
