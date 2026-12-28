@@ -12,8 +12,16 @@ export const DISCORD_INVITE_URL = "https://discord.gg/gK769bxq3x";
 export const DOMAIN_SUFFIX = ".is-an.ai";
 export const BASE_DOMAIN = "is-an.ai";
 export const DEFAULT_SUBDOMAIN_LIMIT = 5;
+// Hosting target for static sites created by the AI builder
+export const HOSTING_CNAME_TARGET = "is-an-ai-hosting.doridori.workers.dev";
 // Global service state
 export const REGISTRAR_AT_CAPACITY: boolean = false; // Toggle to disable new registrations globally
+
+// AI Builder Configuration
+export const AI_WORKER_URL =
+  import.meta.env.VITE_AI_WORKER_URL ||
+  "https://is-an-ai-builder-worker.doridori.workers.dev";
+export const AI_DAILY_MSG_LIMIT = 50;
 
 // Local Storage Keys
 export const AUTH_TOKEN_KEY = "auth_token";
@@ -56,6 +64,7 @@ export const ROUTES = {
   DOCS: "/docs",
   EXAMPLES: "/examples",
   AUTH_CALLBACK: "/auth/callback",
+  AI_BUILDER: "/builder",
 } as const;
 
 // HTTP Status Codes

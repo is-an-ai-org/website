@@ -204,6 +204,7 @@ class ApiClient {
   async deployHosting(
     name: string,
     files: FileList | File[],
+    onStep?: (step: "prepare" | "upload" | "confirm") => void,
   ): Promise<HostingResponse> {
     const fileArray = Array.from(files);
     const fileEntries = fileArray.map((file) => {
@@ -220,6 +221,7 @@ class ApiClient {
     });
 
     // Step 1: Get presigned upload URLs
+    onStep?.("prepare");
     const prepareResponse = await this.request<{
       uploadUrls: { path: string; url: string }[];
     }>(API_ENDPOINTS.HOSTING_PREPARE(name), {
@@ -234,6 +236,7 @@ class ApiClient {
     });
 
     // Step 2: Upload files directly to S3
+    onStep?.("upload");
     const urlMap = new Map(
       prepareResponse.uploadUrls.map((u) => [u.path, u.url]),
     );
@@ -255,6 +258,7 @@ class ApiClient {
     );
 
     // Step 3: Confirm deployment
+    onStep?.("confirm");
     return this.request<HostingResponse>(API_ENDPOINTS.HOSTING_CONFIRM(name), {
       method: "POST",
       body: JSON.stringify({

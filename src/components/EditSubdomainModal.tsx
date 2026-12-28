@@ -21,6 +21,7 @@ interface EditSubdomainModalProps {
   onSubmit: (data: UpdateSubdomainRequest) => Promise<void>;
   onNavigateToDocs?: (section?: string) => void;
   subdomain: Subdomain;
+  isHosted?: boolean;
   isLoading: boolean;
   error: string | null;
 }
@@ -53,7 +54,14 @@ const DNS_RECORD_TYPES = [
 ] as const;
 
 const EditSubdomainModal = NiceModal.create<EditSubdomainModalProps>(
-  ({ onSubmit, onNavigateToDocs, subdomain, isLoading, error }) => {
+  ({
+    onSubmit,
+    onNavigateToDocs,
+    subdomain,
+    isHosted = false,
+    isLoading,
+    error,
+  }) => {
     const modal = useModal();
     const { t } = useTranslation();
 
@@ -157,41 +165,51 @@ const EditSubdomainModal = NiceModal.create<EditSubdomainModalProps>(
     const handleSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
 
-      // Filter out empty records and trim values
-      const validRecords = records
-        .filter((record) => {
-          if (typeof record.value === "string") {
-            return record.value.trim() !== "";
-          }
-          return Array.isArray(record.value) ? record.value.length > 0 : true;
-        })
-        .map((record) => ({
-          ...record,
-          value:
-            typeof record.value === "string"
-              ? record.value.trim()
-              : record.value,
-        }));
+      let validRecords: DNSRecord[];
 
-      if (validRecords.length === 0) {
-        return; // Need at least one valid record
-      }
+      if (isHosted) {
+        // DNS records are locked for hosted sites. Send the original
+        // unmodified records and only update the description.
+        validRecords = subdomain.record;
+      } else {
+        // Filter out empty records and trim values
+        validRecords = records
+          .filter((record) => {
+            if (typeof record.value === "string") {
+              return record.value.trim() !== "";
+            }
+            return Array.isArray(record.value) ? record.value.length > 0 : true;
+          })
+          .map((record) => ({
+            ...record,
+            value:
+              typeof record.value === "string"
+                ? record.value.trim()
+                : record.value,
+          }));
 
-      // Validate subdomain name with records (supports _{vendor}.{subdomain} format)
-      const nameValidation = validateSubdomainName(
-        subdomain.subdomainName,
-        validRecords,
-      );
-      if (!nameValidation.isValid) {
-        setSubdomainNameError(nameValidation.error || "Invalid subdomain name");
-        return;
-      }
+        if (validRecords.length === 0) {
+          return; // Need at least one valid record
+        }
 
-      // Client-side validation
-      const validation = validateDNSRecords(validRecords);
-      if (!validation.isValid) {
-        setValidationErrors(validation.errors);
-        return;
+        // Validate subdomain name with records (supports _{vendor}.{subdomain} format)
+        const nameValidation = validateSubdomainName(
+          subdomain.subdomainName,
+          validRecords,
+        );
+        if (!nameValidation.isValid) {
+          setSubdomainNameError(
+            nameValidation.error || "Invalid subdomain name",
+          );
+          return;
+        }
+
+        // Client-side validation
+        const validation = validateDNSRecords(validRecords);
+        if (!validation.isValid) {
+          setValidationErrors(validation.errors);
+          return;
+        }
       }
 
       const requestData: UpdateSubdomainRequest = {
@@ -203,7 +221,7 @@ const EditSubdomainModal = NiceModal.create<EditSubdomainModalProps>(
         await onSubmit(requestData);
 
         // Check for platform guidance after successful update
-        if (hasCnameRecord(validRecords)) {
+        if (!isHosted && hasCnameRecord(validRecords)) {
           const cnameRecord = validRecords.find(
             (record) => record.type === "CNAME",
           );
@@ -232,13 +250,14 @@ const EditSubdomainModal = NiceModal.create<EditSubdomainModalProps>(
 
     const isFormValid =
       !subdomainNameError &&
-      records.some((record) =>
-        typeof record.value === "string"
-          ? record.value.trim() !== ""
-          : Array.isArray(record.value)
-            ? record.value.length > 0
-            : true,
-      );
+      (isHosted ||
+        records.some((record) =>
+          typeof record.value === "string"
+            ? record.value.trim() !== ""
+            : Array.isArray(record.value)
+              ? record.value.length > 0
+              : true,
+        ));
 
     return (
       <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
@@ -332,17 +351,23 @@ const EditSubdomainModal = NiceModal.create<EditSubdomainModalProps>(
             {/* DNS Records */}
             <div>
               <div className="flex items-center justify-between mb-3">
-                <label className="block text-sm font-semibold text-bp-ink">
+                <label
+                  className={`block text-sm font-semibold ${
+                    isHosted ? "text-bp-inkSoft" : "text-bp-ink"
+                  }`}
+                >
                   {t("editModal.dnsRecords")}
                 </label>
-                <button
-                  type="button"
-                  onClick={addRecord}
-                  className="text-bp-ink hover:text-bp-ink text-sm font-medium"
-                  disabled={isLoading}
-                >
-                  {t("editModal.addRecord")}
-                </button>
+                {!isHosted && (
+                  <button
+                    type="button"
+                    onClick={addRecord}
+                    className="text-bp-ink hover:text-bp-ink text-sm font-medium"
+                    disabled={isLoading}
+                  >
+                    {t("editModal.addRecord")}
+                  </button>
+                )}
               </div>
 
               {/* Vendor mode info */}
@@ -380,8 +405,12 @@ const EditSubdomainModal = NiceModal.create<EditSubdomainModalProps>(
                       onChange={(e) =>
                         updateRecord(index, "type", e.target.value)
                       }
-                      className="px-3 py-2 border border-bp-ink/60 focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
-                      disabled={isLoading || isVendorMode}
+                      className={`px-3 py-2 border border-bp-ink/60 text-sm ${
+                        isHosted
+                          ? "bg-bp-paper text-bp-inkSoft cursor-not-allowed"
+                          : "focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      }`}
+                      disabled={isLoading || isVendorMode || isHosted}
                     >
                       {isVendorMode ? (
                         <option value="TXT">TXT Record</option>
@@ -406,15 +435,23 @@ const EditSubdomainModal = NiceModal.create<EditSubdomainModalProps>(
                           (type) => type.value === record.type,
                         )?.placeholder || "Enter value"
                       }
-                      className="flex-1 px-3 py-2 border border-bp-ink/60 focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
-                      disabled={isLoading}
+                      className={`flex-1 px-3 py-2 border border-bp-ink/60 text-sm ${
+                        isHosted
+                          ? "bg-bp-paper text-bp-inkSoft cursor-not-allowed"
+                          : "focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+                      }`}
+                      disabled={isLoading || isHosted}
                     />
                     {records.length > 1 && (
                       <button
                         type="button"
                         onClick={() => removeRecord(index)}
-                        className="text-bp-accent hover:text-bp-accent p-2"
-                        disabled={isLoading}
+                        className={`p-2 ${
+                          isHosted
+                            ? "text-bp-inkSoft cursor-not-allowed opacity-50"
+                            : "text-bp-accent hover:text-bp-accent"
+                        }`}
+                        disabled={isLoading || isHosted}
                       >
                         <svg
                           className="w-4 h-4"
@@ -434,6 +471,13 @@ const EditSubdomainModal = NiceModal.create<EditSubdomainModalProps>(
                   </div>
                 ))}
               </div>
+
+              {isHosted && (
+                <p className="mt-2 text-xs text-bp-inkSoft">
+                  DNS records are locked while this subdomain is connected to a
+                  Hosted Site. Delete the hosted site to change records.
+                </p>
+              )}
             </div>
 
             {/* Validation Errors */}

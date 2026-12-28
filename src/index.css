@@ -267,6 +267,31 @@
   text-underline-offset: 6px;
 }
 
+/* === Reasoning label shimmer === */
+@keyframes bp-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+.bp-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--bp-ink-soft) 0%,
+    var(--bp-ink-soft) 35%,
+    var(--bp-ink) 50%,
+    var(--bp-ink-soft) 65%,
+    var(--bp-ink-soft) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: bp-shimmer 1.8s linear infinite;
+}
+
 /* === Cursor blink === */
 @keyframes bp-blink {
   50% {

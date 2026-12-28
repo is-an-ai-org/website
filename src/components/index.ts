@@ -16,9 +16,30 @@ export { default as ExampleCard } from "./ExampleCard";
 // Modal components
 export { default as CreateSubdomainModal } from "./CreateSubdomainModal";
 export { default as DeployHostingModal } from "./DeployHostingModal";
+export { default as AIBuilderModal } from "./AIBuilderModal";
 export { default as EditSubdomainModal } from "./EditSubdomainModal";
 export { default as PlatformGuidanceModal } from "./PlatformGuidanceModal";
 export { default as PSLWarning } from "./PSLWarning";
+
+// AI Builder components
+export {
+  AiTrace,
+  AiReasoning,
+  AiMarkdown,
+  AiDiffBlock,
+  UndoConfirmDialog,
+  CodeEditor,
+  FileExplorer,
+} from "./builder";
+export type {
+  AiTraceProps,
+  AiReasoningProps,
+  AiMarkdownProps,
+  AiDiffBlockProps,
+  UndoConfirmDialogProps,
+  CodeEditorProps,
+  FileExplorerProps,
+} from "./builder";
 
 // Utility components
 export { default as BugReportButton } from "./BugReportButton";

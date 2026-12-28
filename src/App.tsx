@@ -2,6 +2,7 @@ import { Routes, Route } from "react-router-dom";
 import { MainLayout } from "./components";
 import HomePage from "./pages/HomePage";
 import DashboardPage from "./pages/DashboardPage";
+import BuilderPage from "./pages/BuilderPage";
 import AuthCallbackPage from "./pages/AuthCallbackPage";
 import DocsPage from "./pages/DocsPage";
 import ExamplesPage from "./pages/ExamplesPage";
@@ -15,6 +16,7 @@ function App() {
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/dashboard" element={<DashboardPage />} />
+        <Route path="/builder/:subdomain" element={<BuilderPage />} />
         <Route path="/auth/callback" element={<AuthCallbackPage />} />
         <Route path="/docs" element={<DocsPage />} />
         <Route path="/examples" element={<ExamplesPage />} />
