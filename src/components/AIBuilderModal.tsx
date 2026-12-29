@@ -25,7 +25,10 @@ import { BlueprintCard } from "./blueprint";
 interface AIBuilderModalProps {
   registrarAtCapacity: boolean;
   onCreateSubdomain: (data: CreateSubdomainRequest) => Promise<void>;
-  onOpenBuilder: (subdomainName: string) => void;
+  onOpenBuilder: (
+    subdomainName: string,
+    options?: { newlyCreated?: boolean },
+  ) => void;
 }
 
 function normalizeSiteName(name: string): string {
@@ -217,7 +220,7 @@ const AIBuilderModal = NiceModal.create<AIBuilderModalProps>(
         void queryClient.invalidateQueries({ queryKey: aiProjectKeys.all });
         setIsSubmitting(false);
         modal.remove();
-        onOpenBuilder(normalized);
+        onOpenBuilder(normalized, { newlyCreated: true });
       } catch (error) {
         setCreateError(getErrorMessage(error));
         setIsSubmitting(false);

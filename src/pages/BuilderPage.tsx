@@ -7,7 +7,7 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -130,6 +130,33 @@ function readStoredBool(key: string, fallback: boolean): boolean {
 function writeStoredValue(key: string, value: string): void {
   try {
     window.localStorage.setItem(key, value);
+  } catch {
+    // Storage can be unavailable (private mode, quota); persistence is optional.
+  }
+}
+
+function overwritePendingKey(subdomain: string): string {
+  return `ai_builder_overwrite_pending:${subdomain.toLowerCase()}`;
+}
+
+function readOverwritePending(subdomain: string): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(overwritePendingKey(subdomain)) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeOverwritePending(subdomain: string, pending: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    const key = overwritePendingKey(subdomain);
+    if (pending) {
+      window.localStorage.setItem(key, "1");
+    } else {
+      window.localStorage.removeItem(key);
+    }
   } catch {
     // Storage can be unavailable (private mode, quota); persistence is optional.
   }
@@ -1133,8 +1160,13 @@ function ResizeHandle({
 
 export function BuilderPage() {
   const { subdomain = "" } = useParams<{ subdomain: string }>();
+  const location = useLocation();
   const navigate = useNavigate();
   const { isAuthenticated, isLoading: authLoading, logout } = useAuth();
+  const newlyCreated =
+    typeof location.state === "object" &&
+    location.state !== null &&
+    (location.state as { newlyCreated?: unknown }).newlyCreated === true;
 
   useEffect(() => {
     if (!authLoading && !isAuthenticated) {
@@ -1154,6 +1186,7 @@ export function BuilderPage() {
       key={subdomain}
       subdomain={subdomain}
       logout={logout}
+      newlyCreated={newlyCreated}
     />
   );
 }
@@ -1165,9 +1198,14 @@ export function BuilderPage() {
 interface BuilderWorkspaceProps {
   subdomain: string;
   logout: () => void;
+  newlyCreated: boolean;
 }
 
-function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
+function BuilderWorkspace({
+  subdomain,
+  logout,
+  newlyCreated,
+}: BuilderWorkspaceProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const isDesktop = useMediaQuery("(min-width: 1024px)");
@@ -1188,6 +1226,9 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
   const [quota, setQuota] = useState<AiQuota | null>(null);
   const [messages, setMessages] = useState<AiMessage[]>([]);
   const [openedWithoutDraft, setOpenedWithoutDraft] = useState(false);
+  const [needsOverwriteConfirm, setNeedsOverwriteConfirm] = useState(
+    () => !newlyCreated && readOverwritePending(subdomain),
+  );
   const [needsSync, setNeedsSync] = useState(false);
   const needsSyncRef = useRef(false);
   const [syncRetrying, setSyncRetrying] = useState(false);
@@ -2335,8 +2376,28 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
   // A hosted site with no AI draft gets a freshly generated starter draft.
   // Make the first publish explicitly confirm overwriting the live site.
   // If the hosting list hasn't loaded (or failed), stay conservative and ask.
+  // Sites created fresh via AI Builder never need overwrite confirmation, and
+  // pending confirmations persist in localStorage until the first successful
+  // publish for this subdomain.
   const publishNeedsOverwriteConfirm =
-    openedWithoutDraft && (hostingExists || !hostingsVerified);
+    !newlyCreated &&
+    (needsOverwriteConfirm ||
+      (openedWithoutDraft &&
+        loadState === "ready" &&
+        (hostingExists || !hostingsVerified)));
+
+  useEffect(() => {
+    if (
+      newlyCreated ||
+      loadState !== "ready" ||
+      !openedWithoutDraft ||
+      !hostingExists
+    ) {
+      return;
+    }
+    setNeedsOverwriteConfirm(true);
+    writeOverwritePending(subdomain, true);
+  }, [newlyCreated, loadState, openedWithoutDraft, hostingExists, subdomain]);
 
   const handlePublish = useCallback(async () => {
     if (publishingRef.current || needsSyncRef.current) return;
@@ -2378,6 +2439,8 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
       firstPublishConfirmedRef.current = true;
       setFirstPublishConfirmOpen(false);
       setOpenedWithoutDraft(false);
+      setNeedsOverwriteConfirm(false);
+      writeOverwritePending(subdomain, false);
       setToast({
         message: `Published! ${subdomain}${DOMAIN_SUFFIX} is live.`,
         type: "success",
@@ -2578,7 +2641,7 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
                 ? "Retry sync before publishing"
                 : isStreaming
                   ? "Wait for the assistant to finish before publishing"
-                  : "Deploy your draft to your live site. Files removed from the draft stay online until the hosting API's cleanup runs."
+                  : "Deploy your draft to your live site. Files removed from the draft stay online on the published site."
             }
             className="bp-btn bp-btn-accent flex-shrink-0 font-bold"
             style={{ fontSize: 13, padding: "5px 10px" }}
@@ -2846,10 +2909,9 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
                 </div>
                 <span
                   className="ml-2 min-w-0 truncate font-mono text-[10px] text-bp-inkSoft"
-                  title="Files removed from the draft stay online on the published site until the hosting API's cleanup runs."
+                  title="Files removed from the draft stay online on the published site."
                 >
-                  Draft · autosaved · removed files stay live until hosting
-                  cleanup
+                  Draft · autosaved · removed files stay online
                 </span>
               </div>
 
@@ -3002,7 +3064,7 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
                 </p>
                 <p className="mt-2 font-mono text-[10px] leading-relaxed text-bp-inkSoft">
                   Files removed from this draft stay online on the published
-                  site until the hosting API&apos;s cleanup runs.
+                  site.
                 </p>
                 <div className="mt-5 flex justify-end gap-3">
                   <button

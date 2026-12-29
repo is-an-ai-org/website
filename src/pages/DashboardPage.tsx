@@ -377,8 +377,13 @@ const DashboardPage = () => {
     });
   };
 
-  const handleOpenBuilder = (subdomainName: string) => {
-    navigate(`${ROUTES.AI_BUILDER}/${encodeURIComponent(subdomainName)}`);
+  const handleOpenBuilder = (
+    subdomainName: string,
+    options?: { newlyCreated?: boolean },
+  ) => {
+    navigate(`${ROUTES.AI_BUILDER}/${encodeURIComponent(subdomainName)}`, {
+      state: options?.newlyCreated ? { newlyCreated: true } : undefined,
+    });
   };
 
   const showAIBuilderModal = () => {

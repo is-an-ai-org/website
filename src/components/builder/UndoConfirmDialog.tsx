@@ -130,8 +130,7 @@ export function UndoConfirmDialog({
             This removes this message and all following messages, and reverts
             your draft files to how they were before this turn. Your live
             published site stays untouched until you Publish Site. Files
-            removed from the draft stay online on the published site until the
-            hosting API's cleanup runs.
+            removed from the draft stay online on the published site.
           </p>
 
           {error && (
