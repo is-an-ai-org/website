@@ -53,11 +53,13 @@ import {
   IMAGE_EXTENSIONS,
   MAX_DRAFT_BYTES,
   MAX_DRAFT_IMAGE_DATA_URL_BYTES,
+  MAX_SERIALIZED_DRAFT_BYTES,
   MAX_TEXT_FILE_BYTES,
   createTextFile,
   draftFilesToDeployFiles,
   formatBytes,
   getDraftImageDataUrlBytes,
+  getSerializedDraftBytes,
   getExtension,
   getNewFileContent,
   isTextFilePath,
@@ -1799,6 +1801,15 @@ function BuilderWorkspace({
         ...filesRef.current,
         [path]: nextFile,
       };
+      const serializedBytes = getSerializedDraftBytes(nextFiles);
+      if (serializedBytes > MAX_SERIALIZED_DRAFT_BYTES) {
+        // Push the rejected CodeMirror change back out of the editor.
+        setEditorResetNonce((nonce) => nonce + 1);
+        showChatError(
+          `Saving ${path} would make the serialized draft ${formatBytes(serializedBytes)}, exceeding the ${formatBytes(MAX_SERIALIZED_DRAFT_BYTES)} storage limit. Shorten the file to save it.`,
+        );
+        return;
+      }
       applyLocalFiles(nextFiles);
     },
     [applyLocalFiles, showChatError],
@@ -1823,6 +1834,13 @@ function BuilderWorkspace({
         ...filesRef.current,
         [path]: nextFile,
       };
+      const serializedBytes = getSerializedDraftBytes(nextFiles);
+      if (serializedBytes > MAX_SERIALIZED_DRAFT_BYTES) {
+        showChatError(
+          `Creating ${path} would make the serialized draft ${formatBytes(serializedBytes)}, exceeding the ${formatBytes(MAX_SERIALIZED_DRAFT_BYTES)} storage limit.`,
+        );
+        return;
+      }
       activeFilePathRef.current = path;
       setActiveFilePath(path);
       applyLocalFiles(nextFiles);

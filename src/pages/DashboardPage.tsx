@@ -644,6 +644,17 @@ const DashboardPage = () => {
             </div>
           }
         >
+          <div className="mb-4 flex items-center gap-2.5 border border-bp-ink/50 bg-bp-yellow/60 px-3.5 py-2.5 text-sm leading-snug text-[#4a3d0d]">
+            <span className="inline-flex flex-shrink-0 items-center justify-center border border-bp-accent bg-bp-paper px-1.5 py-0.5 font-mono text-[10px] leading-none tracking-tape text-bp-accent">
+              NOTE
+            </span>
+            <span>
+              New sites don&apos;t go online instantly — please wait at least{" "}
+              <strong>5–10 minutes</strong> for DNS propagation after
+              publishing.
+            </span>
+          </div>
+
           {hostingsLoading ? (
             <div className="text-center py-8 text-bp-inkSoft text-sm">
               <span className="bp-cursor inline-block h-3 mr-1" />

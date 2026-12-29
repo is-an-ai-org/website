@@ -25,12 +25,22 @@ export const ALLOWED_TEXT_EXTENSIONS_LABEL =
   ".html, .css, .js, .mjs, .json, .svg, .txt, .md";
 
 export const MAX_DRAFT_BYTES = 10 * 1024 * 1024;
-export const MAX_TEXT_FILE_BYTES = 512 * 1024;
+export const MAX_TEXT_FILE_BYTES = 1800 * 1024;
+/**
+ * Cap for the UTF-8 byte length of JSON.stringify(files) stored in D1.
+ * Leaves ~100 KB of headroom under D1's 2,000,000-byte string/row limit
+ * for the other columns in the row and JSON escaping overhead.
+ */
+export const MAX_SERIALIZED_DRAFT_BYTES = 1_900_000;
 /**
  * Cap for the combined base64 image payload stored in a draft. Keeps the
  * serialized draft comfortably under D1's ~1.43 MiB row/binary ceiling.
  */
 export const MAX_DRAFT_IMAGE_DATA_URL_BYTES = Math.floor(1.35 * 1024 * 1024);
+
+export function getSerializedDraftBytes(files: AiFiles): number {
+  return new TextEncoder().encode(JSON.stringify(files)).byteLength;
+}
 
 export type StaticFileKind = "text" | "image";
 
