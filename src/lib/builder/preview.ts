@@ -33,17 +33,92 @@ const PREVIEW_CSP = [
  */
 const PREVIEW_RUNTIME = `(function () {
   var doc = document;
+  function handleHashLink(href) {
+    if (href === "#") {
+      window.scrollTo(0, 0);
+      return;
+    }
+    var id = href.slice(1);
+    try { id = decodeURIComponent(id); } catch (err) {}
+    if (!id) {
+      window.scrollTo(0, 0);
+      return;
+    }
+    var targetEl = doc.getElementById(id);
+    if (!targetEl) {
+      var named = doc.getElementsByName(id);
+      targetEl = named && named.length ? named[0] : null;
+    }
+    if (targetEl && targetEl.scrollIntoView) {
+      targetEl.scrollIntoView();
+    } else {
+      window.scrollTo(0, 0);
+    }
+  }
   function blockNavigation(event) {
     var target = event.target;
     var anchor = target && target.closest ? target.closest("a[href], area[href]") : null;
     if (!anchor) return;
     var href = anchor.getAttribute("href") || "";
-    if (href.charAt(0) === "#") return;
+    if (href.charAt(0) === "#") {
+      event.preventDefault();
+      handleHashLink(href);
+      return;
+    }
     event.preventDefault();
   }
   doc.addEventListener("click", blockNavigation, true);
   doc.addEventListener("auxclick", blockNavigation, true);
   doc.addEventListener("submit", function (event) { event.preventDefault(); }, true);
+  function createMemoryStorage() {
+    var store = {};
+    return {
+      getItem: function (key) {
+        key = String(key);
+        return Object.prototype.hasOwnProperty.call(store, key) ? store[key] : null;
+      },
+      setItem: function (key, value) {
+        store[String(key)] = String(value);
+      },
+      removeItem: function (key) {
+        delete store[String(key)];
+      },
+      clear: function () {
+        store = {};
+      },
+      key: function (index) {
+        var keys = Object.keys(store);
+        return index >= 0 && index < keys.length ? keys[index] : null;
+      },
+      get length() {
+        return Object.keys(store).length;
+      }
+    };
+  }
+  function installMemoryStorage(name) {
+    var usable = false;
+    try {
+      var existing = window[name];
+      if (existing) {
+        var probe = "__preview_probe__";
+        existing.setItem(probe, "1");
+        existing.removeItem(probe);
+        usable = true;
+      }
+    } catch (err) {
+      usable = false;
+    }
+    if (usable) return;
+    try {
+      Object.defineProperty(window, name, {
+        value: createMemoryStorage(),
+        configurable: true,
+        enumerable: true
+      });
+    } catch (err) {}
+  }
+  installMemoryStorage("localStorage");
+  installMemoryStorage("sessionStorage");
 })();`;
 
 const CSS_URL_RE = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]*))\s*\)/gi;
@@ -60,6 +135,8 @@ interface PreviewContext {
   files: AiFiles;
   pageDir: string;
   entryPath: string;
+  /** Classic deferred scripts collected in document order for end-of-body run. */
+  deferredScripts: Element[];
 }
 
 function encodeUtf8Base64(text: string): string {
@@ -217,7 +294,9 @@ function escapeStyleText(css: string): string {
 }
 
 function escapeScriptText(code: string): string {
-  return code.replace(/<\/script/gi, "<\\/script");
+  return code
+    .replace(/<\/script/gi, "<\\/script")
+    .replace(/<!--/g, "<\\!--");
 }
 
 function resolveAttrValue(
@@ -288,7 +367,17 @@ function setSvgHref(el: Element, attr: "href" | "xlink:href", value: string): vo
   }
 }
 
-function processElement(el: Element, ctx: PreviewContext): void {
+function rewriteInlineStyle(el: Element, ctx: PreviewContext): void {
+  const styleAttr = el.getAttribute("style");
+  if (styleAttr && /url\(/i.test(styleAttr)) {
+    el.setAttribute(
+      "style",
+      inlineCss(styleAttr, ctx.pageDir, ctx.files, new Set<string>(), 0),
+    );
+  }
+}
+
+function processElement(el: Element, ctx: PreviewContext, depth = 0): void {
   const tag = (el.localName || el.tagName || "").toLowerCase();
   const isSvg = el.namespaceURI === SVG_NS;
 
@@ -359,13 +448,6 @@ function processElement(el: Element, ctx: PreviewContext): void {
         return;
       }
 
-      const src = el.getAttribute("src");
-      if (src === null) return;
-      const resolved = resolveResource(src, ctx.pageDir, ctx.files);
-      if (resolved.kind !== "local" || resolved.file.isBinary) {
-        el.remove();
-        return;
-      }
       const type = (el.getAttribute("type") ?? "").trim().toLowerCase();
       const isClassicJs =
         type === "" ||
@@ -373,12 +455,23 @@ function processElement(el: Element, ctx: PreviewContext): void {
         type === "application/javascript" ||
         type === "application/ecmascript" ||
         type === "text/ecmascript";
-      let code = escapeScriptText(resolved.file.content);
-      if (isClassicJs && el.hasAttribute("defer")) {
-        // Inline classic scripts ignore `defer` and run immediately; defer
-        // them until the document is parsed so DOM lookups still work.
-        code = `document.addEventListener("DOMContentLoaded", function () {\n${code}\n});`;
+      const src = el.getAttribute("src");
+      if (src === null) {
+        if (isClassicJs || type === "module") {
+          const inlineCode = el.textContent ?? "";
+          if (inlineCode.includes("<!--") || /<\/script/i.test(inlineCode)) {
+            el.textContent = escapeScriptText(inlineCode);
+          }
+        }
+        return;
       }
+      const resolved = resolveResource(src, ctx.pageDir, ctx.files);
+      if (resolved.kind !== "local" || resolved.file.isBinary) {
+        el.remove();
+        return;
+      }
+      const code = escapeScriptText(resolved.file.content);
+      const shouldDefer = isClassicJs && el.hasAttribute("defer");
       el.removeAttribute("src");
       for (const attr of [
         "integrity",
@@ -390,30 +483,40 @@ function processElement(el: Element, ctx: PreviewContext): void {
         el.removeAttribute(attr);
       }
       el.textContent = code;
+      if (shouldDefer && depth === 0) {
+        // Inline classic scripts ignore `defer` and run immediately; move
+        // them to the end of <body> in document order so DOM lookups work
+        // without wrapping in DOMContentLoaded.
+        ctx.deferredScripts.push(el);
+      }
       return;
     }
 
     case "img": {
       rewriteAttr(el, "src", ctx);
       rewriteSrcset(el, ctx);
+      rewriteInlineStyle(el, ctx);
       return;
     }
 
     case "source": {
       rewriteAttr(el, "src", ctx);
       rewriteSrcset(el, ctx);
+      rewriteInlineStyle(el, ctx);
       return;
     }
 
     case "video": {
       rewriteAttr(el, "src", ctx);
       rewriteAttr(el, "poster", ctx);
+      rewriteInlineStyle(el, ctx);
       return;
     }
 
     case "audio":
     case "input": {
       rewriteAttr(el, "src", ctx);
+      rewriteInlineStyle(el, ctx);
       return;
     }
 
@@ -432,6 +535,7 @@ function processElement(el: Element, ctx: PreviewContext): void {
     case "a":
     case "area": {
       el.removeAttribute("ping");
+      rewriteInlineStyle(el, ctx);
       return;
     }
 
@@ -487,19 +591,13 @@ function processElement(el: Element, ctx: PreviewContext): void {
     rewriteAttr(el, "background", ctx);
   }
 
-  const styleAttr = el.getAttribute("style");
-  if (styleAttr && /url\(/i.test(styleAttr)) {
-    el.setAttribute(
-      "style",
-      inlineCss(styleAttr, ctx.pageDir, ctx.files, new Set<string>(), 0),
-    );
-  }
+  rewriteInlineStyle(el, ctx);
 }
 
 function processTree(root: Document | DocumentFragment, ctx: PreviewContext, depth = 0): void {
   const elements = Array.from(root.querySelectorAll("*"));
   for (const el of elements) {
-    processElement(el, ctx);
+    processElement(el, ctx, depth);
   }
   if (depth >= 2) return;
   for (const el of elements) {
@@ -612,9 +710,21 @@ export function buildPreviewDocument(
     files,
     pageDir: dirname(entryPath),
     entryPath,
+    deferredScripts: [],
   };
 
   processTree(doc, ctx);
+
+  if (ctx.deferredScripts.length > 0) {
+    let body = doc.body;
+    if (!body) {
+      body = doc.createElement("body");
+      doc.documentElement.appendChild(body);
+    }
+    for (const script of ctx.deferredScripts) {
+      body.appendChild(script);
+    }
+  }
 
   return `<!doctype html>\n${doc.documentElement.outerHTML}`;
 }

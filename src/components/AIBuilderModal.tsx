@@ -1,24 +1,35 @@
 import { useCallback, useMemo, useState } from "react";
 import NiceModal, { useModal } from "@ebay/nice-modal-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useSubdomainAvailability } from "@/hooks/api/useSubdomains";
-import { hostingKeys } from "@/hooks/api/useHosting";
+import {
+  useMySubdomainLimit,
+  useMySubdomains,
+  useSubdomainAvailability,
+} from "@/hooks/api/useSubdomains";
+import { hostingKeys, useMyHostings } from "@/hooks/api/useHosting";
+import {
+  aiProjectKeys,
+  useMyAiProjects,
+} from "@/hooks/api/useAiProjects";
+import * as aiApi from "@/lib/aiApi";
 import {
   AI_DAILY_MSG_LIMIT,
+  DEFAULT_SUBDOMAIN_LIMIT,
   DOMAIN_SUFFIX,
   HOSTING_CNAME_TARGET,
 } from "@/lib/constants";
 import { getErrorMessage } from "@/lib/validation";
-import { CreateSubdomainRequest, Subdomain } from "@/types/api";
+import type { CreateSubdomainRequest, DNSRecord, Subdomain } from "@/types/api";
 import { BlueprintCard } from "./blueprint";
 
 interface AIBuilderModalProps {
-  subdomains: Subdomain[];
-  subdomainCount: number;
-  subdomainLimit: number;
   registrarAtCapacity: boolean;
   onCreateSubdomain: (data: CreateSubdomainRequest) => Promise<void>;
   onOpenBuilder: (subdomainName: string) => void;
+}
+
+function normalizeSiteName(name: string): string {
+  return name.trim().toLowerCase();
 }
 
 function getSiteNameError(name: string): string | null {
@@ -27,21 +38,40 @@ function getSiteNameError(name: string): string | null {
     return "Vendor verification subdomains cannot be used as AI Builder sites";
   }
   if (name.length > 63) return "Subdomain must be 63 characters or fewer";
-  if (!/^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/.test(name)) {
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(name)) {
     return "Use only letters, numbers, and hyphens (no leading or trailing hyphen)";
   }
   return null;
 }
 
+function recordPointsAtHostingTarget(record: DNSRecord): boolean {
+  if (record.type !== "CNAME") return false;
+  const target = HOSTING_CNAME_TARGET.toLowerCase();
+  const values: unknown[] = Array.isArray(record.value)
+    ? record.value
+    : [record.value];
+  return values.some(
+    (value) =>
+      typeof value === "string" &&
+      value.trim().replace(/\.$/, "").toLowerCase().includes(target),
+  );
+}
+
+/** Only subdomains already pointed at the static hosting target are safe to publish. */
+function hasHostingCname(subdomain: Subdomain): boolean {
+  return (
+    Array.isArray(subdomain.record) &&
+    subdomain.record.some(recordPointsAtHostingTarget)
+  );
+}
+
+function errorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
+}
+
 const AIBuilderModal = NiceModal.create<AIBuilderModalProps>(
-  ({
-    subdomains,
-    subdomainCount,
-    subdomainLimit,
-    registrarAtCapacity,
-    onCreateSubdomain,
-    onOpenBuilder,
-  }) => {
+  ({ registrarAtCapacity, onCreateSubdomain, onOpenBuilder }) => {
     const modal = useModal();
     const queryClient = useQueryClient();
 
@@ -51,53 +81,97 @@ const AIBuilderModal = NiceModal.create<AIBuilderModalProps>(
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [createError, setCreateError] = useState<string | null>(null);
 
+    const { data: subdomains = [], isLoading: subdomainsLoading } =
+      useMySubdomains();
+    const { data: subdomainQuota } = useMySubdomainLimit();
+    const { data: hostings = [], isLoading: hostingsLoading } = useMyHostings();
+    const { data: aiProjectsData, isLoading: aiProjectsLoading } =
+      useMyAiProjects();
+
     const {
       data: availabilityResult,
       isLoading: isCheckingAvailability,
       error: availabilityError,
     } = useSubdomainAvailability(checkingName);
 
-    const hasReachedLimit = subdomainCount >= subdomainLimit;
-
-    const siteSubdomains = useMemo(
+    const subdomainLimit = subdomainQuota?.limit ?? DEFAULT_SUBDOMAIN_LIMIT;
+    const subdomainCount = useMemo(
       () =>
-        subdomains
-          .filter(({ subdomainName }) => !subdomainName.startsWith("_"))
-          .sort((a, b) => a.subdomainName.localeCompare(b.subdomainName)),
+        subdomains.filter(
+          ({ subdomainName }) => !subdomainName.startsWith("_"),
+        ).length,
       [subdomains],
     );
+    const hasReachedLimit = subdomainCount >= subdomainLimit;
 
-    const trimmedName = name.trim();
+    const aiProjects = useMemo(
+      () => aiProjectsData?.projects ?? [],
+      [aiProjectsData],
+    );
+    const aiProjectLimit = aiProjectsData?.limit ?? DEFAULT_SUBDOMAIN_LIMIT;
+    const hasReachedAiLimit =
+      aiProjectsData !== undefined && aiProjects.length >= aiProjectLimit;
+
+    const hostedNames = useMemo(
+      () => new Set(hostings.map((hosting) => hosting.subdomain.toLowerCase())),
+      [hostings],
+    );
+
+    const { siteSubdomains, hiddenSiteCount } = useMemo(() => {
+      const owned = subdomains.filter(
+        (subdomain) => !subdomain.subdomainName.startsWith("_"),
+      );
+      const connected = owned
+        .filter(hasHostingCname)
+        .sort((a, b) =>
+          a.subdomainName
+            .toLowerCase()
+            .localeCompare(b.subdomainName.toLowerCase()),
+        );
+      return {
+        siteSubdomains: connected,
+        hiddenSiteCount: owned.length - connected.length,
+      };
+    }, [subdomains]);
+
+    const trimmedName = normalizeSiteName(name);
     const hasCheckedAvailability =
       checkingName.length > 0 && checkingName === trimmedName;
 
     const handleOpen = (subdomainName: string) => {
       modal.remove();
-      onOpenBuilder(subdomainName);
+      onOpenBuilder(subdomainName.toLowerCase());
     };
 
     const handleNameChange = useCallback((value: string) => {
-      setName(value);
+      setName(value.toLowerCase());
       setNameError(null);
       setCreateError(null);
     }, []);
 
     const handleCheckAvailability = useCallback(() => {
-      const trimmed = name.trim();
-      const validationError = getSiteNameError(trimmed);
+      const normalized = normalizeSiteName(name);
+      const validationError = getSiteNameError(normalized);
       if (validationError) {
         setNameError(validationError);
         return;
       }
       setNameError(null);
       setCreateError(null);
-      setCheckingName(trimmed);
+      setCheckingName(normalized);
     }, [name]);
 
     const handleCreate = async () => {
-      if (isSubmitting || hasReachedLimit || registrarAtCapacity) return;
-      const trimmed = name.trim();
-      const validationError = getSiteNameError(trimmed);
+      if (
+        isSubmitting ||
+        hasReachedLimit ||
+        hasReachedAiLimit ||
+        registrarAtCapacity
+      ) {
+        return;
+      }
+      const normalized = normalizeSiteName(name);
+      const validationError = getSiteNameError(normalized);
       if (validationError) {
         setNameError(validationError);
         return;
@@ -108,15 +182,42 @@ const AIBuilderModal = NiceModal.create<AIBuilderModalProps>(
 
       setIsSubmitting(true);
       setCreateError(null);
+
+      // Check the AI worker's project limit fresh before creating a subdomain:
+      // an AI Builder site cannot be opened if the user already hit the cap.
+      let projectList: Awaited<ReturnType<typeof aiApi.listProjects>>;
+      try {
+        projectList = await aiApi.listProjects();
+      } catch (error) {
+        setCreateError(
+          `Couldn't verify your AI Builder project limit: ${errorMessage(
+            error,
+            "unknown error",
+          )}`,
+        );
+        setIsSubmitting(false);
+        return;
+      }
+      queryClient.setQueryData(aiProjectKeys.all, projectList);
+      if (projectList.projects.length >= projectList.limit) {
+        setCreateError(
+          `AI Builder limit reached (${projectList.projects.length}/${projectList.limit}). Delete an AI project before creating a new site.`,
+        );
+        setIsSubmitting(false);
+        return;
+      }
+
       try {
         await onCreateSubdomain({
-          subdomainName: trimmed,
+          subdomainName: normalized,
           description: "AI Builder static site",
           record: [{ type: "CNAME", value: HOSTING_CNAME_TARGET }],
         });
         void queryClient.invalidateQueries({ queryKey: hostingKeys.my() });
+        void queryClient.invalidateQueries({ queryKey: aiProjectKeys.all });
+        setIsSubmitting(false);
         modal.remove();
-        onOpenBuilder(trimmed);
+        onOpenBuilder(normalized);
       } catch (error) {
         setCreateError(getErrorMessage(error));
         setIsSubmitting(false);
@@ -125,6 +226,8 @@ const AIBuilderModal = NiceModal.create<AIBuilderModalProps>(
 
     const canCreate =
       !hasReachedLimit &&
+      !hasReachedAiLimit &&
+      !aiProjectsLoading &&
       !registrarAtCapacity &&
       hasCheckedAvailability &&
       !isCheckingAvailability &&
@@ -166,33 +269,61 @@ const AIBuilderModal = NiceModal.create<AIBuilderModalProps>(
             <span className="font-mono text-[10px] tracking-tape text-bp-inkSoft">
               YOUR SITES
             </span>
-            {siteSubdomains.length === 0 ? (
+            {subdomainsLoading || hostingsLoading ? (
               <p className="mt-2 text-bp-inkSoft text-sm border border-dashed border-bp-ink/50 p-3 bg-white/50">
-                No sites yet. Create your first AI Builder site below.
+                Loading your sites...
+              </p>
+            ) : siteSubdomains.length === 0 ? (
+              <p className="mt-2 text-bp-inkSoft text-sm border border-dashed border-bp-ink/50 p-3 bg-white/50">
+                No sites connected to static hosting yet. Create your first AI
+                Builder site below.
               </p>
             ) : (
               <div className="mt-2 space-y-2 max-h-52 overflow-y-auto pr-1">
-                {siteSubdomains.map((subdomain) => (
-                  <button
-                    key={subdomain.subdomainId}
-                    type="button"
-                    onClick={() => handleOpen(subdomain.subdomainName)}
-                    disabled={isSubmitting}
-                    className="w-full flex items-center justify-between gap-3 text-left border border-dashed border-bp-ink/60 p-3 bg-white/50 hover:bg-white hover:border-bp-ink transition-colors disabled:opacity-50"
-                  >
-                    <span className="font-bold text-bp-ink truncate">
-                      {subdomain.subdomainName}
-                      <span className="text-bp-inkSoft font-normal">
-                        {DOMAIN_SUFFIX}
+                {siteSubdomains.map((subdomain) => {
+                  const displayName = subdomain.subdomainName.toLowerCase();
+                  const isPublished = hostedNames.has(displayName);
+                  return (
+                    <button
+                      key={subdomain.subdomainId}
+                      type="button"
+                      onClick={() => handleOpen(displayName)}
+                      disabled={isSubmitting}
+                      className="w-full flex items-center justify-between gap-3 text-left border border-dashed border-bp-ink/60 p-3 bg-white/50 hover:bg-white hover:border-bp-ink transition-colors disabled:opacity-50"
+                    >
+                      <span className="min-w-0 truncate font-bold text-bp-ink">
+                        {displayName}
+                        <span className="text-bp-inkSoft font-normal">
+                          {DOMAIN_SUFFIX}
+                        </span>
                       </span>
-                    </span>
-                    <span className="font-mono text-[10px] tracking-[0.05em] text-bp-accent whitespace-nowrap">
-                      OPEN IN BUILDER →
-                    </span>
-                  </button>
-                ))}
+                      <span className="flex flex-shrink-0 items-center gap-2">
+                        {isPublished && (
+                          <span className="font-mono text-[9px] tracking-[0.05em] border border-bp-accent2 text-bp-accent2 bg-[#2f8c4d]/10 px-1.5 py-0.5">
+                            ● PUBLISHED
+                          </span>
+                        )}
+                        <span className="font-mono text-[10px] tracking-[0.05em] text-bp-accent whitespace-nowrap">
+                          OPEN IN BUILDER →
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             )}
+            {!subdomainsLoading &&
+              !hostingsLoading &&
+              hiddenSiteCount > 0 && (
+                <p className="mt-2 font-mono text-[10px] leading-relaxed text-bp-inkSoft">
+                  {hiddenSiteCount} other subdomain
+                  {hiddenSiteCount === 1 ? "" : "s"} not listed — their CNAME
+                  doesn't point at{" "}
+                  <span className="break-all">{HOSTING_CNAME_TARGET}</span> yet,
+                  so they can't be published from AI Builder until you update
+                  the DNS record.
+                </p>
+              )}
           </div>
 
           <div className="mt-5 pt-4 border-t border-dashed border-bp-ink/40">
@@ -208,6 +339,16 @@ const AIBuilderModal = NiceModal.create<AIBuilderModalProps>(
                 <span className="text-bp-ink text-sm">
                   Site limit reached ({subdomainCount}/{subdomainLimit}). Delete
                   a site to create a new one.
+                </span>
+              </div>
+            ) : hasReachedAiLimit ? (
+              <div className="mt-2 border-2 border-bp-accent bg-bp-paper px-3 py-2">
+                <span className="font-mono text-[10px] tracking-tape text-bp-accent border border-bp-accent px-1.5 py-0.5 mr-2">
+                  ⚠ LIMIT
+                </span>
+                <span className="text-bp-ink text-sm">
+                  AI Builder limit reached ({aiProjects.length}/{aiProjectLimit}
+                  ). Delete an AI project to create a new one.
                 </span>
               </div>
             ) : registrarAtCapacity ? (

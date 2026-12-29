@@ -574,7 +574,7 @@ export async function streamChat(
   };
 
   try {
-    while (true) {
+    for (;;) {
       if (signal?.aborted) throw createAbortError();
 
       let chunk: ReadableStreamReadResult<Uint8Array>;

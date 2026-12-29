@@ -26,6 +26,11 @@ export const ALLOWED_TEXT_EXTENSIONS_LABEL =
 
 export const MAX_DRAFT_BYTES = 10 * 1024 * 1024;
 export const MAX_TEXT_FILE_BYTES = 512 * 1024;
+/**
+ * Cap for the combined base64 image payload stored in a draft. Keeps the
+ * serialized draft comfortably under D1's ~1.43 MiB row/binary ceiling.
+ */
+export const MAX_DRAFT_IMAGE_DATA_URL_BYTES = Math.floor(1.35 * 1024 * 1024);
 
 export type StaticFileKind = "text" | "image";
 
@@ -66,6 +71,79 @@ export function isImageFilePath(filePath: string): boolean {
 }
 
 /**
+ * Shared path rules for draft files and folders: relative forward-slash paths
+ * with printable ASCII-safe segments.
+ */
+function validatePathSyntax(
+  rawPath: string,
+  kind: "file" | "folder",
+): string | null {
+  const isFolder = kind === "folder";
+  if (rawPath.length === 0) {
+    return isFolder ? "Enter a folder name" : "Enter a file path";
+  }
+  if (rawPath !== rawPath.trim()) {
+    return isFolder
+      ? "Folder path cannot start or end with spaces"
+      : "Paths cannot start or end with spaces";
+  }
+  if (rawPath.length > 255) {
+    return isFolder
+      ? "Folder path must be 255 characters or fewer"
+      : "Path must be 255 characters or fewer";
+  }
+  if (/\p{Cc}/u.test(rawPath)) {
+    return isFolder
+      ? "Folder name contains unsupported characters"
+      : "Path contains unsupported characters";
+  }
+  if (rawPath.startsWith("/")) {
+    return isFolder
+      ? "Use a relative folder (no leading /)"
+      : "Use a relative path (no leading /)";
+  }
+  if (rawPath.includes("\\")) {
+    return "Use forward slashes, not backslashes";
+  }
+  if (rawPath.includes("..")) {
+    return isFolder
+      ? "Folders cannot contain .."
+      : "Paths cannot contain ..";
+  }
+
+  for (const segment of rawPath.split("/")) {
+    if (segment.length === 0 || segment === ".") {
+      return isFolder
+        ? "Folder path has an empty segment"
+        : "Path has an empty folder segment";
+    }
+    if (segment.startsWith(".")) {
+      return isFolder
+        ? "Hidden folders are not allowed"
+        : "Dotfiles and hidden paths are not allowed";
+    }
+    if (segment.endsWith(".") || segment.endsWith(" ")) {
+      return isFolder
+        ? "Folder names cannot end with a dot or space"
+        : "File and folder names cannot end with a dot or space";
+    }
+    if (!/^[A-Za-z0-9][A-Za-z0-9._ -]*$/.test(segment)) {
+      return "Use only letters, numbers, dots, dashes, underscores, and spaces";
+    }
+  }
+  return null;
+}
+
+export function validateFolderPath(
+  rawPath: string,
+): { ok: true; path: string } | { ok: false; error: string } {
+  const folderPath = rawPath.trim();
+  const error = validatePathSyntax(folderPath, "folder");
+  if (error) return { ok: false, error };
+  return { ok: true, path: folderPath };
+}
+
+/**
  * Client-side mirror of the worker's draft path allowlist. Only relative,
  * forward-slash paths with allowlisted static extensions are accepted.
  */
@@ -76,51 +154,10 @@ export function validateStaticPath(
   const allowImages = options.allowImages ?? false;
   const filePath = rawPath;
 
-  if (filePath.length === 0) {
-    return { ok: false, error: "Enter a file path" };
-  }
-  if (filePath !== filePath.trim()) {
-    return { ok: false, error: "Paths cannot start or end with spaces" };
-  }
-  if (filePath.length > 255) {
-    return { ok: false, error: "Path must be 255 characters or fewer" };
-  }
-  if (/[\u0000-\u001f\u007f]/.test(filePath)) {
-    return { ok: false, error: "Path contains unsupported characters" };
-  }
-  if (filePath.startsWith("/")) {
-    return { ok: false, error: "Use a relative path (no leading /)" };
-  }
-  if (filePath.includes("\\")) {
-    return { ok: false, error: "Use forward slashes, not backslashes" };
-  }
-  if (filePath.includes("..")) {
-    return { ok: false, error: "Paths cannot contain .." };
-  }
+  const pathError = validatePathSyntax(filePath, "file");
+  if (pathError) return { ok: false, error: pathError };
 
   const segments = filePath.split("/");
-  for (const segment of segments) {
-    if (segment.length === 0 || segment === ".") {
-      return { ok: false, error: "Path has an empty folder segment" };
-    }
-    if (segment.startsWith(".")) {
-      return { ok: false, error: "Dotfiles and hidden paths are not allowed" };
-    }
-    if (segment.endsWith(".") || segment.endsWith(" ")) {
-      return {
-        ok: false,
-        error: "File and folder names cannot end with a dot or space",
-      };
-    }
-    if (!/^[A-Za-z0-9][A-Za-z0-9._ -]*$/.test(segment)) {
-      return {
-        ok: false,
-        error:
-          "Use only letters, numbers, dots, dashes, underscores, and spaces",
-      };
-    }
-  }
-
   const filename = segments[segments.length - 1];
   const dotIndex = filename.lastIndexOf(".");
   if (dotIndex <= 0) {
@@ -165,6 +202,15 @@ export function validateStaticPath(
 }
 
 const utf8Encoder = new TextEncoder();
+
+/** Total base64/data-URL bytes currently occupied by draft image files. */
+export function getDraftImageDataUrlBytes(files: AiFiles): number {
+  let total = 0;
+  for (const file of Object.values(files)) {
+    if (file.isBinary) total += file.content.length;
+  }
+  return total;
+}
 
 export function createTextFile(path: string, content: string): AiFile {
   const extension = getExtension(path);

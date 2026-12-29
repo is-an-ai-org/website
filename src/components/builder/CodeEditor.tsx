@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, type Extension } from "@codemirror/state";
 import {
   EditorView,
   drawSelection,
@@ -32,7 +32,16 @@ export interface CodeEditorProps {
   path: string;
   value: string;
   readOnly?: boolean;
+  /** Bump to force the editor back to `value` after a rejected change. */
+  resetNonce?: number;
   onChange: (value: string) => void;
+}
+
+function editableExtensions(readOnly: boolean): Extension {
+  return [
+    EditorView.editable.of(!readOnly),
+    EditorState.readOnly.of(readOnly),
+  ];
 }
 
 function languageForPath(filePath: string): Extension {
@@ -187,13 +196,19 @@ export function CodeEditor({
   path,
   value,
   readOnly = false,
+  resetNonce = 0,
   onChange,
 }: CodeEditorProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   const latestValueRef = useRef(value);
+  const readOnlyRef = useRef(readOnly);
   const applyingExternalRef = useRef(false);
+  const editableCompartmentRef = useRef<Compartment | null>(null);
+  if (editableCompartmentRef.current === null) {
+    editableCompartmentRef.current = new Compartment();
+  }
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -203,10 +218,17 @@ export function CodeEditor({
     latestValueRef.current = value;
   }, [value]);
 
-  // Recreate the view when the file or editability changes.
+  useEffect(() => {
+    readOnlyRef.current = readOnly;
+  }, [readOnly]);
+
+  // Recreate the view only when the open file changes; editability is
+  // reconfigured through a Compartment so AI turns don't reset history/cursor.
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+    const editableCompartment = editableCompartmentRef.current;
+    if (!editableCompartment) return;
 
     const view = new EditorView({
       parent: container,
@@ -227,8 +249,7 @@ export function CodeEditor({
           languageForPath(path),
           blueprintTheme,
           syntaxHighlighting(blueprintHighlight),
-          EditorView.editable.of(!readOnly),
-          EditorState.readOnly.of(readOnly),
+          editableCompartment.of(editableExtensions(readOnlyRef.current)),
           EditorView.contentAttributes.of({
             "aria-label": `Code editor: ${path}`,
           }),
@@ -246,9 +267,20 @@ export function CodeEditor({
       viewRef.current = null;
       view.destroy();
     };
-  }, [path, readOnly]);
+  }, [path]);
 
-  // Push external content changes (AI edits, undo, file refresh) into the doc.
+  // Reconfigure readOnly/editable in place (no view teardown).
+  useEffect(() => {
+    const view = viewRef.current;
+    const editableCompartment = editableCompartmentRef.current;
+    if (!view || !editableCompartment) return;
+    view.dispatch({
+      effects: editableCompartment.reconfigure(editableExtensions(readOnly)),
+    });
+  }, [readOnly]);
+
+  // Push external content changes (AI edits, undo, file refresh, rejected
+  // edits) into the doc.
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -262,7 +294,7 @@ export function CodeEditor({
     } finally {
       applyingExternalRef.current = false;
     }
-  }, [value]);
+  }, [value, resetNonce]);
 
   return (
     <div

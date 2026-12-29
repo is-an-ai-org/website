@@ -13,7 +13,7 @@ export const DOMAIN_SUFFIX = ".is-an.ai";
 export const BASE_DOMAIN = "is-an.ai";
 export const DEFAULT_SUBDOMAIN_LIMIT = 5;
 // Hosting target for static sites created by the AI builder
-export const HOSTING_CNAME_TARGET = "is-an-ai-hosting.doridori.workers.dev";
+export const HOSTING_CNAME_TARGET = "d2t4ubtfjuejkc.cloudfront.net";
 // Global service state
 export const REGISTRAR_AT_CAPACITY: boolean = false; // Toggle to disable new registrations globally
 

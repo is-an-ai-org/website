@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Trans, useTranslation } from "react-i18next";
 import NiceModal from "@ebay/nice-modal-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@/hooks/api/useAuth";
 import {
   useMySubdomains,
@@ -11,6 +12,10 @@ import {
   useDeleteSubdomain,
 } from "@/hooks/api/useSubdomains";
 import { useMyHostings, useDeleteHosting } from "@/hooks/api/useHosting";
+import {
+  aiProjectKeys,
+  useMyAiProjects,
+} from "@/hooks/api/useAiProjects";
 import {
   AIBuilderModal,
   CreateSubdomainModal,
@@ -35,7 +40,7 @@ import {
 import { getErrorMessage } from "@/lib/validation";
 import { BlueprintCard } from "@/components/blueprint";
 import * as aiApi from "@/lib/aiApi";
-import type { AiProjectSummary } from "@/lib/aiApi";
+import type { AiProjectList, AiProjectSummary } from "@/lib/aiApi";
 
 /** One row in PART №02: a published site and/or an AI Builder draft. */
 interface SiteRow {
@@ -43,6 +48,24 @@ interface SiteRow {
   subdomain: string;
   hosting?: HostingStatus;
   draft?: AiProjectSummary;
+}
+
+function isMissingAiProjectError(error: unknown): boolean {
+  return (
+    error instanceof aiApi.AiApiError &&
+    (error.status === 404 || error.code === "project_not_found")
+  );
+}
+
+function cleanupErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  return "Unknown error";
+}
+
+function aiProjectErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof aiApi.AiApiError && error.message) return error.message;
+  if (error instanceof Error && error.message) return error.message;
+  return fallback;
 }
 
 const SectionCard = ({
@@ -86,7 +109,13 @@ const DashboardPage = () => {
   const { t } = useTranslation();
   const { user, isAuthenticated, logout, isLoading: authLoading } = useAuth();
 
-  const { data: subdomains = [], isLoading, error } = useMySubdomains();
+  const queryClient = useQueryClient();
+  const {
+    data: subdomains = [],
+    isLoading,
+    error,
+    isSuccess: subdomainsLoaded,
+  } = useMySubdomains();
   const { data: subdomainQuota } = useMySubdomainLimit();
   const createMutation = useCreateSubdomain();
   const updateMutation = useUpdateSubdomain();
@@ -94,6 +123,15 @@ const DashboardPage = () => {
 
   const { data: hostings = [], isLoading: hostingsLoading } = useMyHostings();
   const deleteHostingMutation = useDeleteHosting();
+  const { data: aiProjectsData } = useMyAiProjects();
+  const aiProjects = useMemo(
+    () => aiProjectsData?.projects ?? [],
+    [aiProjectsData],
+  );
+  const aiProjectLimit = aiProjectsData?.limit ?? DEFAULT_SUBDOMAIN_LIMIT;
+  const aiProjectUsage = aiProjectsData
+    ? `${aiProjects.length}/${aiProjectLimit} AI projects`
+    : `up to ${aiProjectLimit} AI projects`;
 
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deletingSubdomain, setDeletingSubdomain] = useState<Subdomain | null>(
@@ -104,7 +142,6 @@ const DashboardPage = () => {
   const [deletingHosting, setDeletingHosting] = useState<HostingStatus | null>(
     null,
   );
-  const [aiProjects, setAiProjects] = useState<AiProjectSummary[]>([]);
   const [showDeleteAiProjectConfirm, setShowDeleteAiProjectConfirm] =
     useState(false);
   const [deletingAiProject, setDeletingAiProject] =
@@ -116,33 +153,29 @@ const DashboardPage = () => {
     isVisible: boolean;
   }>({ message: "", type: "success", isVisible: false });
 
-  // AI Builder drafts are best-effort: if the AI worker is unreachable,
-  // hosted sites still render normally.
-  useEffect(() => {
-    let cancelled = false;
-    aiApi
-      .listProjects()
-      .then((result) => {
-        if (!cancelled) setAiProjects(result.projects);
-      })
-      .catch(() => {
-        // Ignore — drafts appear when the AI worker is reachable.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const ownedSubdomainNames = useMemo(
+    () =>
+      new Set(
+        subdomains
+          .filter(({ subdomainName }) => !subdomainName.startsWith("_"))
+          .map(({ subdomainName }) => subdomainName.toLowerCase()),
+      ),
+    [subdomains],
+  );
 
   // Merge published hostings + AI Builder drafts, keyed by lowercased
-  // subdomain. Published rows always win the badge when both exist.
+  // subdomain. Published rows always win the badge when both exist. Rows for
+  // subdomains the user no longer owns are hidden (e.g. orphaned drafts).
   const mergedSites = useMemo<SiteRow[]>(() => {
     const byKey = new Map<string, SiteRow>();
     for (const hosting of hostings) {
       const key = hosting.subdomain.toLowerCase();
+      if (subdomainsLoaded && !ownedSubdomainNames.has(key)) continue;
       byKey.set(key, { key, subdomain: hosting.subdomain, hosting });
     }
     for (const draft of aiProjects) {
       const key = draft.subdomain.toLowerCase();
+      if (subdomainsLoaded && !ownedSubdomainNames.has(key)) continue;
       const existing = byKey.get(key);
       if (existing) {
         byKey.set(key, { ...existing, draft });
@@ -151,7 +184,7 @@ const DashboardPage = () => {
       }
     }
     return Array.from(byKey.values());
-  }, [hostings, aiProjects]);
+  }, [hostings, aiProjects, subdomainsLoaded, ownedSubdomainNames]);
 
   if (!authLoading && !isAuthenticated) {
     navigate("/");
@@ -213,14 +246,37 @@ const DashboardPage = () => {
 
   const handleDeleteSubdomain = async () => {
     if (!deletingSubdomain) return;
+    const name = deletingSubdomain.subdomainName;
     try {
-      await deleteMutation.mutateAsync(deletingSubdomain.subdomainName);
-      showToast(t("dashboard.deletedSuccess"));
-      setShowDeleteConfirm(false);
-      setDeletingSubdomain(null);
+      await deleteMutation.mutateAsync(name);
     } catch (error) {
       showToast(getErrorMessage(error), "error");
+      return;
     }
+
+    // Also remove the AI Builder draft for this subdomain. Missing drafts are
+    // expected; any other cleanup failure is surfaced without hiding that the
+    // subdomain deletion itself succeeded.
+    let cleanupError: string | null = null;
+    try {
+      await aiApi.deleteProject(name);
+    } catch (error) {
+      if (!isMissingAiProjectError(error)) {
+        cleanupError = cleanupErrorMessage(error);
+      }
+    }
+    void queryClient.invalidateQueries({ queryKey: aiProjectKeys.all });
+
+    if (cleanupError) {
+      showToast(
+        `Subdomain deleted, but its AI draft couldn't be removed: ${cleanupError}`,
+        "error",
+      );
+    } else {
+      showToast(t("dashboard.deletedSuccess"));
+    }
+    setShowDeleteConfirm(false);
+    setDeletingSubdomain(null);
   };
 
   const handleCopySubdomain = async (subdomainName: string) => {
@@ -239,14 +295,36 @@ const DashboardPage = () => {
 
   const handleDeleteHosting = async () => {
     if (!deletingHosting) return;
+    const name = deletingHosting.subdomain;
     try {
-      await deleteHostingMutation.mutateAsync(deletingHosting.subdomain);
-      showToast("Hosted site deleted successfully");
-      setShowDeleteHostingConfirm(false);
-      setDeletingHosting(null);
+      await deleteHostingMutation.mutateAsync(name);
     } catch (error) {
       showToast(getErrorMessage(error), "error");
+      return;
     }
+
+    // Deleting the hosted site also removes the AI Builder draft so a stale
+    // draft isn't left behind for the next visit.
+    let cleanupError: string | null = null;
+    try {
+      await aiApi.deleteProject(name);
+    } catch (error) {
+      if (!isMissingAiProjectError(error)) {
+        cleanupError = cleanupErrorMessage(error);
+      }
+    }
+    void queryClient.invalidateQueries({ queryKey: aiProjectKeys.all });
+
+    if (cleanupError) {
+      showToast(
+        `Hosted site deleted, but its AI draft couldn't be removed: ${cleanupError}`,
+        "error",
+      );
+    } else {
+      showToast("Hosted site deleted successfully");
+    }
+    setShowDeleteHostingConfirm(false);
+    setDeletingHosting(null);
   };
 
   const handleDeleteAiProject = async () => {
@@ -254,17 +332,31 @@ const DashboardPage = () => {
     const target = deletingAiProject;
     setAiProjectDeletePending(true);
     try {
-      await aiApi.deleteProject(target.subdomain);
-      setAiProjects((prev) =>
-        prev.filter(
-          (p) => p.subdomain.toLowerCase() !== target.subdomain.toLowerCase(),
-        ),
+      try {
+        await aiApi.deleteProject(target.subdomain);
+      } catch (error) {
+        if (!isMissingAiProjectError(error)) throw error;
+      }
+      queryClient.setQueryData<AiProjectList>(aiProjectKeys.all, (prev) =>
+        prev
+          ? {
+              ...prev,
+              projects: prev.projects.filter(
+                (p) =>
+                  p.subdomain.toLowerCase() !== target.subdomain.toLowerCase(),
+              ),
+            }
+          : prev,
       );
+      void queryClient.invalidateQueries({ queryKey: aiProjectKeys.all });
       showToast("Draft project deleted");
       setShowDeleteAiProjectConfirm(false);
       setDeletingAiProject(null);
     } catch (error) {
-      showToast(getErrorMessage(error), "error");
+      showToast(
+        aiProjectErrorMessage(error, "Couldn't delete that draft project."),
+        "error",
+      );
     } finally {
       setAiProjectDeletePending(false);
     }
@@ -290,10 +382,9 @@ const DashboardPage = () => {
   };
 
   const showAIBuilderModal = () => {
+    // The modal reads subdomains, hostings, and AI projects through hooks so
+    // it never operates on a stale snapshot captured when it was opened.
     NiceModal.show(AIBuilderModal, {
-      subdomains,
-      subdomainCount,
-      subdomainLimit,
       registrarAtCapacity,
       onCreateSubdomain: handleCreateSubdomain,
       onOpenBuilder: handleOpenBuilder,
@@ -326,15 +417,12 @@ const DashboardPage = () => {
         handleUpdateSubdomain(data, subdomain.subdomainName),
       onNavigateToDocs: handleNavigateToDocs,
       subdomain,
-      isHosted:
-        hostings.some(
-          (h) =>
-            h.subdomain.toLowerCase() === subdomain.subdomainName.toLowerCase(),
-        ) ||
-        aiProjects.some(
-          (p) =>
-            p.subdomain.toLowerCase() === subdomain.subdomainName.toLowerCase(),
-        ),
+      // Only an actually hosted (deployed) site locks DNS records; an
+      // unpublished AI draft does not.
+      isHosted: hostings.some(
+        (h) =>
+          h.subdomain.toLowerCase() === subdomain.subdomainName.toLowerCase(),
+      ),
       isLoading: updateMutation.isPending,
       error: updateMutation.error?.message || null,
     });
@@ -531,7 +619,7 @@ const DashboardPage = () => {
         <SectionCard
           partNumber="02"
           title="Hosted Sites & AI Builder"
-          subtitle={`Build & deploy static HTML/CSS/JS sites with AI (${mergedSites.length}/${subdomainLimit} · ${AI_DAILY_MSG_LIMIT} msgs/day)`}
+          subtitle={`Build & deploy static HTML/CSS/JS sites with AI (${aiProjectUsage} · ${AI_DAILY_MSG_LIMIT} msgs/day)`}
           action={
             <div className="flex flex-wrap items-center gap-3">
               <button
@@ -630,6 +718,12 @@ const DashboardPage = () => {
                                 ).toLocaleDateString()}`}
                               </span>
                             </div>
+                            {!draft && (
+                              <p className="mt-2 font-mono text-[10px] leading-relaxed tracking-[0.05em] text-bp-accent">
+                                ⚠ NO AI DRAFT YET — the first Publish in AI
+                                Builder will overwrite the live index.html.
+                              </p>
+                            )}
                           </>
                         ) : (
                           <div className="flex flex-wrap items-center gap-3 mt-1">

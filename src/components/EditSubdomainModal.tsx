@@ -475,7 +475,10 @@ const EditSubdomainModal = NiceModal.create<EditSubdomainModalProps>(
               {isHosted && (
                 <p className="mt-2 text-xs text-bp-inkSoft">
                   DNS records are locked while this subdomain is connected to a
-                  Hosted Site. Delete the hosted site to change records.
+                  Hosted Site. Deleting the hosted site removes the ENTIRE
+                  subdomain — its DNS/vendor records and its GitHub record file
+                  too, not just the hosted files — so those records stay locked
+                  until you delete it. This cannot be undone.
                 </p>
               )}
             </div>

@@ -19,6 +19,7 @@ import {
   basename,
   getExtension,
   isImageFilePath,
+  validateFolderPath,
   validateStaticPath,
 } from "@/lib/builder/staticFiles";
 
@@ -116,48 +117,6 @@ function ancestorFolders(folderPath: string): string[] {
   return result;
 }
 
-function validateFolderPath(
-  raw: string,
-): { ok: true; path: string } | { ok: false; error: string } {
-  const folderPath = raw.trim();
-  if (folderPath.length === 0) {
-    return { ok: false, error: "Enter a folder name" };
-  }
-  if (folderPath.length > 255) {
-    return { ok: false, error: "Folder path must be 255 characters or fewer" };
-  }
-  if (/[\u0000-\u001f\u007f]/.test(folderPath)) {
-    return { ok: false, error: "Folder name contains unsupported characters" };
-  }
-  if (folderPath.startsWith("/")) {
-    return { ok: false, error: "Use a relative folder (no leading /)" };
-  }
-  if (folderPath.includes("\\")) {
-    return { ok: false, error: "Use forward slashes, not backslashes" };
-  }
-  if (folderPath.includes("..")) {
-    return { ok: false, error: "Folders cannot contain .." };
-  }
-  for (const segment of folderPath.split("/")) {
-    if (segment.length === 0 || segment === ".") {
-      return { ok: false, error: "Folder path has an empty segment" };
-    }
-    if (segment.startsWith(".")) {
-      return { ok: false, error: "Hidden folders are not allowed" };
-    }
-    if (segment.endsWith(".") || segment.endsWith(" ")) {
-      return { ok: false, error: "Folder names cannot end with a dot or space" };
-    }
-    if (!/^[A-Za-z0-9][A-Za-z0-9._ -]*$/.test(segment)) {
-      return {
-        ok: false,
-        error: "Use only letters, numbers, dots, dashes, underscores, and spaces",
-      };
-    }
-  }
-  return { ok: true, path: folderPath };
-}
-
 function FileTypeIcon({
   path,
   className = "h-3.5 w-3.5 flex-shrink-0",
@@ -240,6 +199,7 @@ export function FileExplorer({
     if (
       deleteTarget.kind === "folder" &&
       !folders.includes(deleteTarget.path) &&
+      !folders.some((folder) => folder.startsWith(`${deleteTarget.path}/`)) &&
       !filePaths.some((path) => path.startsWith(`${deleteTarget.path}/`))
     ) {
       setDeleteTarget(null);

@@ -26,7 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { useAuth } from "@/hooks/api/useAuth";
-import { hostingKeys } from "@/hooks/api/useHosting";
+import { hostingKeys, useMyHostings } from "@/hooks/api/useHosting";
 import Toast from "@/components/Toast";
 import {
   AiDiffBlock,
@@ -36,7 +36,8 @@ import {
   CodeEditor,
   FileExplorer,
   UndoConfirmDialog,
-} from "@/components";
+} from "@/components/builder";
+import { BlueprintCard } from "@/components/blueprint";
 import * as aiApi from "@/lib/aiApi";
 import type {
   AiChatEvent,
@@ -51,9 +52,12 @@ import { AI_DAILY_MSG_LIMIT, DOMAIN_SUFFIX, ROUTES } from "@/lib/constants";
 import {
   IMAGE_EXTENSIONS,
   MAX_DRAFT_BYTES,
+  MAX_DRAFT_IMAGE_DATA_URL_BYTES,
+  MAX_TEXT_FILE_BYTES,
   createTextFile,
   draftFilesToDeployFiles,
   formatBytes,
+  getDraftImageDataUrlBytes,
   getExtension,
   getNewFileContent,
   isTextFilePath,
@@ -239,13 +243,14 @@ function sanitizeImagePath(
     : "image";
   let stem = rawStem
     .replace(/[^A-Za-z0-9._ -]+/g, "-")
+    .replace(/\s+/g, "-")
     .replace(/\.{2,}/g, ".")
-    .replace(/\s+/g, " ")
+    .replace(/-{2,}/g, "-")
     .replace(/^[^A-Za-z0-9]+/, "")
-    .replace(/[. ]+$/g, "")
+    .replace(/[.-]+$/g, "")
     .trim();
   if (!stem) stem = "image";
-  stem = stem.slice(0, 80).replace(/[. ]+$/g, "") || "image";
+  stem = stem.slice(0, 80).replace(/[.-]+$/g, "") || "image";
 
   let candidate = `${stem}${rawExt}`;
   let counter = 2;
@@ -569,7 +574,7 @@ interface ChatHistoryProps {
   active: boolean;
   chatError: string | null;
   onDismissError: () => void;
-  onRetry: () => void;
+  onRetry?: () => void;
   retryDisabled: boolean;
 }
 
@@ -670,6 +675,7 @@ interface ComposerProps {
   isPreparing: boolean;
   quota: AiQuota | null;
   quotaExhausted: boolean;
+  disabled?: boolean;
 }
 
 const Composer = memo(function Composer({
@@ -686,6 +692,7 @@ const Composer = memo(function Composer({
   isPreparing,
   quota,
   quotaExhausted,
+  disabled = false,
 }: ComposerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -694,14 +701,16 @@ const Composer = memo(function Composer({
   const outgoingCount = countCodePoints(buildOutgoingPrompt(trimmed, attachments));
   const overLimit = typedCount > MAX_PROMPT_CHARS || outgoingCount > MAX_PROMPT_CHARS;
   const hasPrompt = trimmed.length > 0;
-  const canSend = hasPrompt && !overLimit && !quotaExhausted;
+  const canSend = hasPrompt && !overLimit && !quotaExhausted && !disabled;
   const counterTone = overLimit ? "text-bp-accent" : "text-bp-inkSoft";
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key !== "Enter" || event.shiftKey) return;
-    if (event.nativeEvent.isComposing) return;
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {
+      return;
+    }
     event.preventDefault();
-    if (!isStreaming && !isPreparing && canSend) onSend();
+    if (!disabled && !isStreaming && !isPreparing && canSend) onSend();
   };
 
   const handleFileInput = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -732,7 +741,7 @@ const Composer = memo(function Composer({
               <button
                 type="button"
                 onClick={() => onRemoveAttachment(att.id)}
-                disabled={removeDisabled}
+                disabled={removeDisabled || disabled}
                 aria-label={`Remove ${att.uploadPath}`}
                 title={`Remove ${att.uploadPath}`}
                 className="absolute -right-1.5 -top-1.5 flex h-4 w-4 items-center justify-center border border-bp-ink bg-bp-paper text-bp-ink transition-colors hover:text-bp-accent disabled:cursor-not-allowed disabled:opacity-40"
@@ -752,13 +761,16 @@ const Composer = memo(function Composer({
         onChange={(event) => onPromptChange(event.target.value)}
         onKeyDown={handleKeyDown}
         rows={3}
+        disabled={disabled}
         aria-label="Message the AI builder"
         placeholder={
-          quotaExhausted
-            ? "Daily message limit reached — come back after the reset."
-            : "Describe what to build or change… (Enter to send, Shift+Enter for a new line)"
+          disabled
+            ? "Draft needs sync — retry sync before sending another message."
+            : quotaExhausted
+              ? "Daily message limit reached — come back after the reset."
+              : "Describe what to build or change… (Enter to send, Shift+Enter for a new line)"
         }
-        className="w-full resize-none border border-dashed border-bp-ink/50 bg-white/70 px-3 py-2 font-mono text-[13px] leading-relaxed text-bp-graphite placeholder:text-bp-inkSoft/70 focus:border-solid focus:border-bp-ink focus:outline-none"
+        className="w-full resize-none border border-dashed border-bp-ink/50 bg-white/70 px-3 py-2 font-mono text-[13px] leading-relaxed text-bp-graphite placeholder:text-bp-inkSoft/70 focus:border-solid focus:border-bp-ink focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
       />
 
       <div className="flex flex-wrap items-center gap-2">
@@ -775,7 +787,7 @@ const Composer = memo(function Composer({
         <button
           type="button"
           onClick={() => fileInputRef.current?.click()}
-          disabled={attachDisabled}
+          disabled={attachDisabled || disabled}
           title="Attach image (.png, .jpg, .jpeg, .webp, .gif)"
           aria-label="Attach image"
           className="bp-btn flex-shrink-0 font-bold"
@@ -850,6 +862,8 @@ interface EditorPaneProps {
   activeFilePath: string | null;
   onEditorChange: (path: string, value: string) => void;
   readOnly: boolean;
+  lockedLabel: string;
+  editorResetNonce: number;
   saveStatus: SaveStatus;
   saveError: string | null;
   onRetrySave: () => void;
@@ -913,6 +927,8 @@ const EditorPane = memo(function EditorPane({
   activeFilePath,
   onEditorChange,
   readOnly,
+  lockedLabel,
+  editorResetNonce,
   saveStatus,
   saveError,
   onRetrySave,
@@ -1005,6 +1021,7 @@ const EditorPane = memo(function EditorPane({
               path={activeFilePath}
               value={activeFile.content}
               readOnly={readOnly}
+              resetNonce={editorResetNonce}
               onChange={(value) => onEditorChange(activeFilePath, value)}
             />
           )
@@ -1019,7 +1036,7 @@ const EditorPane = memo(function EditorPane({
 
         {readOnly && activeFile && !activeFile.isBinary && (
           <div className="pointer-events-none absolute right-3 top-2 border border-dashed border-bp-ink/50 bg-bp-paper/95 px-2 py-1 font-mono text-[10px] uppercase tracking-[0.1em] text-bp-inkSoft">
-            Editing paused while the assistant works
+            {lockedLabel}
           </div>
         )}
       </div>
@@ -1154,6 +1171,15 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const isDesktop = useMediaQuery("(min-width: 1024px)");
+  const { data: hostings, isSuccess: hostingsVerified } = useMyHostings();
+  const hostingExists = useMemo(
+    () =>
+      (hostings ?? []).some(
+        (hosting) =>
+          hosting.subdomain.toLowerCase() === subdomain.toLowerCase(),
+      ),
+    [hostings, subdomain],
+  );
 
   // Project load state.
   const [loadState, setLoadState] = useState<LoadState>("loading");
@@ -1161,12 +1187,19 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
   const [loadNonce, setLoadNonce] = useState(0);
   const [quota, setQuota] = useState<AiQuota | null>(null);
   const [messages, setMessages] = useState<AiMessage[]>([]);
+  const [openedWithoutDraft, setOpenedWithoutDraft] = useState(false);
+  const [needsSync, setNeedsSync] = useState(false);
+  const needsSyncRef = useRef(false);
+  const [syncRetrying, setSyncRetrying] = useState(false);
+  const syncRetryingRef = useRef(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
 
   // Draft files + editor.
   const [files, setFiles] = useState<AiFiles>({});
   const filesRef = useRef<AiFiles>({});
   const [activeFilePath, setActiveFilePath] = useState<string | null>(null);
   const activeFilePathRef = useRef<string | null>(null);
+  const [editorResetNonce, setEditorResetNonce] = useState(0);
 
   // Autosave.
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("idle");
@@ -1180,6 +1213,7 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
   const [prompt, setPrompt] = useState("");
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [chatErrorRetryable, setChatErrorRetryable] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const [isPreparing, setIsPreparing] = useState(false);
   const [liveTurn, setLiveTurn] = useState<LiveTurn | null>(null);
@@ -1244,17 +1278,37 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
   const publishingRef = useRef(false);
   const publishResetTimerRef = useRef<number | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [firstPublishConfirmOpen, setFirstPublishConfirmOpen] = useState(false);
+  const firstPublishConfirmedRef = useRef(false);
 
   const mountedRef = useRef(true);
-  const loadKeyRef = useRef<{ key: string; promise: Promise<AiProjectDetail> } | null>(
-    null,
-  );
+  const loadKeyRef = useRef<{
+    key: string;
+    promise: Promise<{ detail: AiProjectDetail; created: boolean }>;
+  } | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
+  }, []);
+
+  // Warn before leaving while edits are unsaved, syncing, or a save is in flight.
+  useEffect(() => {
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (
+        !dirtyRef.current &&
+        !saveInFlightRef.current &&
+        !needsSyncRef.current
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
   }, []);
 
   // ---- Layout persistence + column dragging -------------------------------
@@ -1378,10 +1432,29 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
     [logout, navigate],
   );
 
+  const showChatError = useCallback((message: string, retryable = false) => {
+    setChatError(message);
+    setChatErrorRetryable(retryable);
+    // Never leave a stale retry action around for validation/attachment errors.
+    if (!retryable) lastAttemptRef.current = null;
+  }, []);
+
+  const clearChatError = useCallback(() => {
+    setChatError(null);
+    setChatErrorRetryable(false);
+  }, []);
+
+  const updateNeedsSync = useCallback((next: boolean) => {
+    needsSyncRef.current = next;
+    setNeedsSync(next);
+  }, []);
+
   // ---- Draft state helpers ------------------------------------------------
 
   const flushSave = useCallback(async (): Promise<boolean> => {
     for (let attempt = 0; attempt < 6; attempt += 1) {
+      // Never push stale local files over newer server-side AI edits.
+      if (needsSyncRef.current) return false;
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
@@ -1391,6 +1464,9 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
         const ok = await inFlight;
         if (saveInFlightRef.current === inFlight) saveInFlightRef.current = null;
         if (!ok) return false;
+        // Re-check in-flight/timer/dirty state on the next iteration instead
+        // of treating the awaited save as the final word.
+        continue;
       }
       if (!dirtyRef.current) return true;
 
@@ -1504,12 +1580,16 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
 
   // ---- Project loading / refresh ------------------------------------------
 
-  const fetchInitialProject = useCallback((): Promise<AiProjectDetail> => {
+  const fetchInitialProject = useCallback((): Promise<{
+    detail: AiProjectDetail;
+    created: boolean;
+  }> => {
     const existing = loadKeyRef.current;
     if (existing && existing.key === subdomain) return existing.promise;
     const promise = (async () => {
-      await aiApi.ensureProject(subdomain);
-      return aiApi.getProject(subdomain);
+      const ensured = await aiApi.ensureProject(subdomain);
+      const detail = await aiApi.getProject(subdomain);
+      return { detail, created: ensured.created };
     })();
     loadKeyRef.current = { key: subdomain, promise };
     promise.catch(() => {
@@ -1532,13 +1612,42 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
     }
   }, [subdomain, applyServerFiles, handleAuthFailure]);
 
+  const handleRetrySync = useCallback(async () => {
+    if (syncRetryingRef.current || isStreamingRef.current || sendLockRef.current) {
+      return;
+    }
+    syncRetryingRef.current = true;
+    setSyncRetrying(true);
+    setSyncError(null);
+    try {
+      const ok = await refreshProject();
+      if (!mountedRef.current) return;
+      if (ok) {
+        updateNeedsSync(false);
+        lastAttemptRef.current = null;
+        clearChatError();
+        liveTurnRef.current = null;
+        flushLiveState(true);
+      } else {
+        setSyncError(
+          "Still couldn't load the latest draft. Check your connection and try again.",
+        );
+      }
+    } finally {
+      syncRetryingRef.current = false;
+      if (mountedRef.current) setSyncRetrying(false);
+    }
+  }, [refreshProject, updateNeedsSync, clearChatError, flushLiveState]);
+
   useEffect(() => {
     let cancelled = false;
     setLoadState("loading");
     setLoadError(null);
     fetchInitialProject()
-      .then((detail) => {
+      .then(({ detail, created }) => {
         if (cancelled) return;
+        // Keep the flag sticky if a retry loses the original `created` result.
+        if (created) setOpenedWithoutDraft(true);
         applyServerFiles(detail.files);
         setMessages(detail.messages);
         setQuota(detail.quota);
@@ -1632,39 +1741,57 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
 
   const handleEditorChange = useCallback(
     (path: string, value: string) => {
+      if (needsSyncRef.current) return;
       const current = filesRef.current[path];
       if (!current || current.isBinary || !isTextFilePath(path)) return;
       if (current.content === value) return;
-      const nextFiles: AiFiles = {
-        ...filesRef.current,
-        [path]: createTextFile(path, value),
-      };
-      applyLocalFiles(nextFiles);
-    },
-    [applyLocalFiles],
-  );
-
-  const handleCreateFile = useCallback(
-    (path: string) => {
-      if (Object.prototype.hasOwnProperty.call(filesRef.current, path)) return;
-      if (Object.keys(filesRef.current).length >= MAX_FILES_PER_PROJECT) {
-        setChatError(`Projects can hold up to ${MAX_FILES_PER_PROJECT} files.`);
+      const nextFile = createTextFile(path, value);
+      if (nextFile.size > MAX_TEXT_FILE_BYTES) {
+        // Push the rejected CodeMirror change back out of the editor.
+        setEditorResetNonce((nonce) => nonce + 1);
+        showChatError(
+          `${path} is ${formatBytes(nextFile.size)}; text files are limited to ${formatBytes(MAX_TEXT_FILE_BYTES)}. Shorten the file to save it.`,
+        );
         return;
       }
       const nextFiles: AiFiles = {
         ...filesRef.current,
-        [path]: createTextFile(path, getNewFileContent(path)),
+        [path]: nextFile,
+      };
+      applyLocalFiles(nextFiles);
+    },
+    [applyLocalFiles, showChatError],
+  );
+
+  const handleCreateFile = useCallback(
+    (path: string) => {
+      if (needsSyncRef.current) return;
+      if (Object.prototype.hasOwnProperty.call(filesRef.current, path)) return;
+      if (Object.keys(filesRef.current).length >= MAX_FILES_PER_PROJECT) {
+        showChatError(`Projects can hold up to ${MAX_FILES_PER_PROJECT} files.`);
+        return;
+      }
+      const nextFile = createTextFile(path, getNewFileContent(path));
+      if (nextFile.size > MAX_TEXT_FILE_BYTES) {
+        showChatError(
+          `${path} would exceed the ${formatBytes(MAX_TEXT_FILE_BYTES)} text-file limit.`,
+        );
+        return;
+      }
+      const nextFiles: AiFiles = {
+        ...filesRef.current,
+        [path]: nextFile,
       };
       activeFilePathRef.current = path;
       setActiveFilePath(path);
       applyLocalFiles(nextFiles);
     },
-    [applyLocalFiles],
+    [applyLocalFiles, showChatError],
   );
 
   const handleDeleteFile = useCallback(
     (path: string) => {
-      if (path === "index.html") return;
+      if (needsSyncRef.current || path === "index.html") return;
       const current = filesRef.current;
       if (!Object.prototype.hasOwnProperty.call(current, path)) return;
       const nextFiles: AiFiles = { ...current };
@@ -1682,6 +1809,7 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
 
   const handleDeleteFolder = useCallback(
     (folderPath: string) => {
+      if (needsSyncRef.current) return;
       const prefix = `${folderPath}/`;
       setExtraFolders((prev) =>
         prev.filter(
@@ -1710,7 +1838,9 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
   // ---- Undo ---------------------------------------------------------------
 
   const handleUndoRequest = useCallback((messageId: string) => {
-    if (isStreamingRef.current || sendLockRef.current) return;
+    if (isStreamingRef.current || sendLockRef.current || needsSyncRef.current) {
+      return;
+    }
     setUndoError(null);
     setUndoTarget(messageId);
   }, []);
@@ -1722,7 +1852,14 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
 
   const handleUndoConfirm = useCallback(async () => {
     const target = undoTarget;
-    if (!target || isStreamingRef.current || sendLockRef.current) return;
+    if (
+      !target ||
+      isStreamingRef.current ||
+      sendLockRef.current ||
+      needsSyncRef.current
+    ) {
+      return;
+    }
     sendLockRef.current = true;
     setUndoPending(true);
     setUndoError(null);
@@ -1762,11 +1899,16 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
 
   const handleAttachFiles = useCallback(
     async (fileList: FileList | File[]) => {
+      if (needsSyncRef.current) return;
       const incoming = Array.from(fileList);
       if (incoming.length === 0) return;
       const errors: string[] = [];
       const accepted: PendingAttachment[] = [];
       const reserved = new Set(attachments.map((att) => att.uploadPath));
+      let totalImageDataUrlBytes =
+        getDraftImageDataUrlBytes(filesRef.current) +
+        attachments.reduce((sum, att) => sum + att.dataUrl.length, 0);
+      const imageDraftLimitLabel = formatBytes(MAX_DRAFT_IMAGE_DATA_URL_BYTES);
 
       for (const file of incoming) {
         const ext = getExtension(file.name);
@@ -1784,6 +1926,18 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
           );
           continue;
         }
+        // Reject oversized base64 payloads before reading them. The combined
+        // draft image store is capped below D1's row/binary ceiling.
+        const estimatedDataUrlBytes = Math.ceil(file.size / 3) * 4 + 64;
+        if (
+          totalImageDataUrlBytes + estimatedDataUrlBytes >
+          MAX_DRAFT_IMAGE_DATA_URL_BYTES
+        ) {
+          errors.push(
+            `${file.name}: image draft storage limit reached (${imageDraftLimitLabel} of base64 images across the draft). Remove an image or choose smaller files.`,
+          );
+          continue;
+        }
         const uploadPath = sanitizeImagePath(
           file.name,
           filesRef.current,
@@ -1795,6 +1949,16 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
         }
         try {
           const dataUrl = await readFileAsDataUrl(file);
+          if (
+            totalImageDataUrlBytes + dataUrl.length >
+            MAX_DRAFT_IMAGE_DATA_URL_BYTES
+          ) {
+            errors.push(
+              `${file.name}: image draft storage limit reached (${imageDraftLimitLabel} of base64 images across the draft). Remove an image or choose smaller files.`,
+            );
+            continue;
+          }
+          totalImageDataUrlBytes += dataUrl.length;
           reserved.add(uploadPath);
           attachmentCounterRef.current += 1;
           accepted.push({
@@ -1815,17 +1979,21 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
         setAttachments((prev) => [...prev, ...accepted]);
       }
       if (errors.length > 0) {
-        setChatError(errors.join(" · "));
+        // Attachment rejection is not a failed chat send — never offer Retry.
+        showChatError(errors.join(" · "));
       }
     },
-    [attachments],
+    [attachments, showChatError],
   );
 
   const handleRemoveAttachment = useCallback((id: string) => {
     setAttachments((prev) => prev.filter((att) => att.id !== id));
   }, []);
 
-  const handleDismissError = useCallback(() => setChatError(null), []);
+  const handleDismissError = useCallback(() => {
+    clearChatError();
+    lastAttemptRef.current = null;
+  }, [clearChatError]);
 
   // ---- Chat send / stop ---------------------------------------------------
 
@@ -1834,14 +2002,24 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
   }, []);
 
   const handleSend = useCallback(async (attempt?: SendAttempt) => {
-    if (sendLockRef.current || isStreamingRef.current) return;
+    if (
+      sendLockRef.current ||
+      isStreamingRef.current ||
+      needsSyncRef.current
+    ) {
+      return;
+    }
     const typed = (attempt ? attempt.text : prompt).trim();
     if (!typed) return;
     const queued = attempt ? attempt.attachments.slice() : attachments.slice();
-    lastAttemptRef.current = { text: typed, attachments: queued.slice() };
-    if (quota && quota.used >= quota.limit) return;
+    if (quota && quota.used >= quota.limit) {
+      showChatError(
+        "Daily message limit reached. Try again after the quota resets.",
+      );
+      return;
+    }
     if (!Object.prototype.hasOwnProperty.call(filesRef.current, "index.html")) {
-      setChatError(
+      showChatError(
         "index.html is missing from the draft. Restore or create it before chatting.",
       );
       return;
@@ -1849,14 +2027,15 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
     const projectedPrompt = buildOutgoingPrompt(typed, queued);
     const projectedCount = countCodePoints(projectedPrompt);
     if (projectedCount > MAX_PROMPT_CHARS) {
-      setChatError(
+      showChatError(
         `Message with its attachment note is ${projectedCount} / ${MAX_PROMPT_CHARS} chars. Shorten it before sending.`,
       );
       return;
     }
 
+    lastAttemptRef.current = { text: typed, attachments: queued.slice() };
     sendLockRef.current = true;
-    setChatError(null);
+    clearChatError();
     setIsPreparing(true);
 
     try {
@@ -1864,8 +2043,9 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
       const saved = await flushSave();
       if (!mountedRef.current) return;
       if (!saved) {
-        setChatError(
+        showChatError(
           "Couldn't save your latest edits, so the message wasn't sent. Fix the save error and try again.",
+          true,
         );
         return;
       }
@@ -1899,8 +2079,9 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
             applyServerFiles(workingFiles);
           }
           if (mountedRef.current) {
-            setChatError(
+            showChatError(
               errorText(error, `Couldn't upload ${att.uploadPath}.`),
+              true,
             );
           }
           return;
@@ -1916,8 +2097,19 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
       isStreamingRef.current = true;
       setIsStreaming(true);
       setIsPreparing(false);
-      setPrompt("");
-      setAttachments([]);
+      if (attempt === undefined) {
+        setPrompt("");
+        setAttachments([]);
+      } else {
+        // Retrying an earlier message must not wipe unrelated composer edits.
+        setPrompt((current) => (current.trim() === typed ? "" : current));
+        setAttachments((current) => {
+          const matchesAttempt =
+            current.length === queued.length &&
+            current.every((att, index) => att.id === queued[index]?.id);
+          return matchesAttempt ? [] : current;
+        });
+      }
 
       liveTurnRef.current = {
         userText: outgoingPrompt,
@@ -2011,6 +2203,8 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
           const ok = await refreshProject();
           if (!mountedRef.current) return;
           if (ok) {
+            lastAttemptRef.current = null;
+            clearChatError();
             liveTurnRef.current = null;
             flushLiveState(true);
           } else {
@@ -2020,14 +2214,17 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
               turn.timeline = finalizeTimeline(turn.timeline, "stopped");
               flushLiveState(true);
             }
-            setChatError(
-              "Stopped, but the latest project state couldn't be loaded. Refresh the page to sync.",
-            );
+            lastAttemptRef.current = null;
+            clearChatError();
+            updateNeedsSync(true);
           }
         } else {
           liveTurnRef.current = null;
           flushLiveState(true);
           setPrompt((current) => (current.length === 0 ? typed : current));
+          setAttachments((current) =>
+            current.length === 0 ? queued : current,
+          );
         }
         return;
       }
@@ -2041,6 +2238,8 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
         const ok = await refreshProject();
         if (!mountedRef.current) return;
         if (ok) {
+          lastAttemptRef.current = null;
+          clearChatError();
           liveTurnRef.current = null;
           flushLiveState(true);
         } else {
@@ -2051,9 +2250,12 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
             turn.error = null;
             flushLiveState(true);
           }
-          setChatError(
-            "The assistant finished, but the latest draft couldn't be loaded. Refresh the page to sync your files.",
-          );
+          // Keep the local draft untouched and block editing/publishing until
+          // the newer server-side files are loaded so autosave can't clobber
+          // the assistant's edits.
+          lastAttemptRef.current = null;
+          clearChatError();
+          updateNeedsSync(true);
         }
         return;
       }
@@ -2065,6 +2267,7 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
         if (refreshed) {
           liveTurnRef.current = null;
           flushLiveState(true);
+          showChatError(message, true);
         } else {
           const turn = liveTurnRef.current;
           if (turn) {
@@ -2073,17 +2276,26 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
             turn.timeline = finalizeTimeline(turn.timeline, "error");
             flushLiveState(true);
           }
+          lastAttemptRef.current = null;
+          updateNeedsSync(true);
+          showChatError(message);
         }
       } else {
         liveTurnRef.current = null;
         flushLiveState(true);
         setPrompt((current) => (current.length === 0 ? typed : current));
+        setAttachments((current) =>
+          current.length === 0 ? queued : current,
+        );
+        showChatError(message, true);
       }
-      setChatError(message);
     } catch (error) {
       if (handleAuthFailure(error)) return;
       if (mountedRef.current) {
-        setChatError(errorText(error, "Something went wrong. Please try again."));
+        showChatError(
+          errorText(error, "Something went wrong. Please try again."),
+          lastAttemptRef.current !== null,
+        );
       }
     } finally {
       sendLockRef.current = false;
@@ -2102,23 +2314,36 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
     flushSave,
     applyServerFiles,
     flushLiveState,
+    clearChatError,
+    showChatError,
     handleAuthFailure,
     refreshProject,
+    updateNeedsSync,
   ]);
 
   const handleRetry = useCallback(() => {
     const attempt = lastAttemptRef.current;
     if (!attempt) return;
-    setChatError(null);
+    clearChatError();
     void handleSend(attempt);
-  }, [handleSend]);
+  }, [clearChatError, handleSend]);
 
   // ---- Publish ------------------------------------------------------------
 
   const handleDismissToast = useCallback(() => setToast(null), []);
 
+  // A hosted site with no AI draft gets a freshly generated starter draft.
+  // Make the first publish explicitly confirm overwriting the live site.
+  // If the hosting list hasn't loaded (or failed), stay conservative and ask.
+  const publishNeedsOverwriteConfirm =
+    openedWithoutDraft && (hostingExists || !hostingsVerified);
+
   const handlePublish = useCallback(async () => {
-    if (publishingRef.current) return;
+    if (publishingRef.current || needsSyncRef.current) return;
+    if (publishNeedsOverwriteConfirm && !firstPublishConfirmedRef.current) {
+      setFirstPublishConfirmOpen(true);
+      return;
+    }
     const snapshot = filesRef.current;
     if (!Object.prototype.hasOwnProperty.call(snapshot, "index.html")) {
       setToast({
@@ -2150,6 +2375,9 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
       });
       if (!mountedRef.current) return;
       setPublishStep("done");
+      firstPublishConfirmedRef.current = true;
+      setFirstPublishConfirmOpen(false);
+      setOpenedWithoutDraft(false);
       setToast({
         message: `Published! ${subdomain}${DOMAIN_SUFFIX} is live.`,
         type: "success",
@@ -2178,11 +2406,18 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
     } finally {
       publishingRef.current = false;
     }
-  }, [subdomain, queryClient, logout, navigate]);
+  }, [
+    subdomain,
+    queryClient,
+    logout,
+    navigate,
+    publishNeedsOverwriteConfirm,
+  ]);
 
   // ---- Derived view state -------------------------------------------------
 
-  const interactionsLocked = isStreaming || isPreparing || undoPending;
+  const interactionsLocked =
+    isStreaming || isPreparing || undoPending || needsSync;
   const showChat = isDesktop || mobileTab === "chat";
   const workspaceVisible = isDesktop || mobileTab !== "chat";
   const showEditor = isDesktop ? rightView !== "preview" : mobileTab === "code";
@@ -2206,7 +2441,9 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
             ? "Published ✓"
             : "Publish Site";
   const publishDisabled =
-    loadState !== "ready" || publishBusy || interactionsLocked;
+    loadState !== "ready" || publishBusy || interactionsLocked || needsSync;
+  const hostedWithoutDraftWarning =
+    publishNeedsOverwriteConfirm && !firstPublishConfirmedRef.current;
 
   const currentStepIndex = PUBLISH_STEPS.findIndex(
     (step) => step.key === publishStep,
@@ -2232,6 +2469,12 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
       activeFilePath={activeFilePath}
       onEditorChange={handleEditorChange}
       readOnly={interactionsLocked}
+      lockedLabel={
+        needsSync
+          ? "Editing paused — sync draft first"
+          : "Editing paused while the assistant works"
+      }
+      editorResetNonce={editorResetNonce}
       saveStatus={saveStatus}
       saveError={saveError}
       onRetrySave={handleRetrySave}
@@ -2331,9 +2574,11 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
             onClick={() => void handlePublish()}
             disabled={publishDisabled}
             title={
-              isStreaming
-                ? "Wait for the assistant to finish before publishing"
-                : "Deploy your draft to your live site"
+              needsSync
+                ? "Retry sync before publishing"
+                : isStreaming
+                  ? "Wait for the assistant to finish before publishing"
+                  : "Deploy your draft to your live site. Files removed from the draft stay online until the hosting API's cleanup runs."
             }
             className="bp-btn bp-btn-accent flex-shrink-0 font-bold"
             style={{ fontSize: 13, padding: "5px 10px" }}
@@ -2430,6 +2675,63 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
             })}
           </div>
 
+          {needsSync && (
+            <div
+              role="alert"
+              className="flex flex-shrink-0 flex-wrap items-center justify-between gap-2 border-b-2 border-bp-accent bg-bp-paper px-3 py-2 sm:px-4"
+            >
+              <div className="min-w-0">
+                <p className="font-mono text-[11px] leading-relaxed text-bp-ink">
+                  <span className="mr-2 border border-bp-accent px-1.5 py-0.5 text-[10px] tracking-tape text-bp-accent">
+                    ⚠ NEEDS SYNC
+                  </span>
+                  The assistant finished, but the latest draft couldn&apos;t be
+                  loaded. Editing and publishing are paused so local changes
+                  can&apos;t overwrite newer server files.
+                </p>
+                {syncError && (
+                  <p className="mt-1 font-mono text-[10px] text-bp-accent">
+                    {syncError}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleRetrySync()}
+                disabled={syncRetrying}
+                className="bp-btn bp-btn-accent flex-shrink-0 font-bold"
+                style={{ fontSize: 12, padding: "6px 12px" }}
+              >
+                {syncRetrying ? (
+                  <Loader2
+                    className="h-3.5 w-3.5 animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                {syncRetrying ? "Syncing…" : "Retry Sync"}
+              </button>
+            </div>
+          )}
+
+          {hostedWithoutDraftWarning && !needsSync && (
+            <div className="flex flex-shrink-0 items-start gap-2 border-b border-dashed border-bp-accent/70 bg-bp-paper px-3 py-2 sm:px-4">
+              <AlertCircle
+                className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-bp-accent"
+                aria-hidden="true"
+              />
+              <p className="font-mono text-[10px] leading-relaxed text-bp-inkSoft">
+                {hostingExists
+                  ? "This subdomain already has a live hosted site, but no AI Builder draft was found."
+                  : "We couldn't verify whether this subdomain already has a live hosted site, and no AI Builder draft was found."}{" "}
+                Your first Publish will overwrite the live{" "}
+                <span className="font-bold text-bp-ink">index.html</span> and
+                request confirmation first.
+              </p>
+            </div>
+          )}
+
           <div className="flex min-h-0 flex-1">
             {/* Chat pane */}
             <section
@@ -2447,8 +2749,8 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
                 active={showChat}
                 chatError={chatError}
                 onDismissError={handleDismissError}
-                onRetry={handleRetry}
-                retryDisabled={isStreaming || isPreparing || undoPending}
+                onRetry={chatErrorRetryable ? handleRetry : undefined}
+                retryDisabled={isStreaming || isPreparing || undoPending || needsSync}
               />
               <Composer
                 prompt={prompt}
@@ -2458,12 +2760,15 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
                 onAttachFiles={(list) => void handleAttachFiles(list)}
                 attachments={attachments}
                 onRemoveAttachment={handleRemoveAttachment}
-                removeDisabled={isPreparing || undoPending}
-                attachDisabled={isPreparing || undoPending || quotaExhausted}
+                removeDisabled={isPreparing || undoPending || needsSync}
+                attachDisabled={
+                  isPreparing || undoPending || quotaExhausted || needsSync
+                }
                 isStreaming={isStreaming}
                 isPreparing={isPreparing}
                 quota={quota}
                 quotaExhausted={quotaExhausted}
+                disabled={needsSync}
               />
             </section>
 
@@ -2539,8 +2844,12 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
                     })}
                   </div>
                 </div>
-                <span className="truncate font-mono text-[10px] text-bp-inkSoft">
-                  Draft · autosaved
+                <span
+                  className="ml-2 min-w-0 truncate font-mono text-[10px] text-bp-inkSoft"
+                  title="Files removed from the draft stay online on the published site until the hosting API's cleanup runs."
+                >
+                  Draft · autosaved · removed files stay live until hosting
+                  cleanup
                 </span>
               </div>
 
@@ -2597,37 +2906,60 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
                   </>
                 )}
 
-                {/* Editor + preview area */}
+                {/* Editor + preview area. Both panes stay mounted (hidden via CSS
+                    when not selected) so CodeMirror keeps cursor, scroll, and
+                    undo history across Split / Code / Preview switches. */}
                 <div className="flex min-h-0 min-w-0 flex-1">
-                  {showEditor && showPreview && isDesktop ? (
+                  {isDesktop ? (
                     <div
                       ref={splitAreaRef}
                       className="flex h-full min-h-0 w-full min-w-0"
                     >
                       <div
-                        className="flex min-h-0 min-w-0 flex-shrink-0 flex-col"
-                        style={{ width: `${editorRatio * 100}%` }}
+                        className={`min-h-0 min-w-0 flex-col ${
+                          showEditor ? "flex" : "hidden"
+                        } ${showEditor && showPreview ? "flex-shrink-0" : "flex-1"}`}
+                        style={
+                          showEditor && showPreview
+                            ? { width: `${editorRatio * 100}%` }
+                            : undefined
+                        }
                       >
                         {editorPane}
                       </div>
-                      <ResizeHandle
-                        active={dragging === "editor"}
-                        onPointerDown={(event) => beginDrag("editor", event)}
-                        label="Resize editor and preview"
-                      />
-                      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                      {showEditor && showPreview && (
+                        <ResizeHandle
+                          active={dragging === "editor"}
+                          onPointerDown={(event) => beginDrag("editor", event)}
+                          label="Resize editor and preview"
+                        />
+                      )}
+                      <div
+                        className={`min-h-0 min-w-0 flex-1 flex-col ${
+                          showPreview ? "flex" : "hidden"
+                        }`}
+                      >
                         {previewPane}
                       </div>
                     </div>
-                  ) : showEditor ? (
-                    <div className="flex h-full min-h-0 w-full min-w-0 flex-col">
-                      {editorPane}
-                    </div>
-                  ) : showPreview ? (
-                    <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col">
-                      {previewPane}
-                    </div>
-                  ) : null}
+                  ) : (
+                    <>
+                      <div
+                        className={`h-full min-h-0 w-full min-w-0 flex-col ${
+                          showEditor ? "flex" : "hidden"
+                        }`}
+                      >
+                        {editorPane}
+                      </div>
+                      <div
+                        className={`h-full min-h-0 w-full min-w-0 flex-1 flex-col ${
+                          showPreview ? "flex" : "hidden"
+                        }`}
+                      >
+                        {previewPane}
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             </section>
@@ -2640,6 +2972,63 @@ function BuilderWorkspace({ subdomain, logout }: BuilderWorkspaceProps) {
             isPending={undoPending}
             error={undoError}
           />
+
+          {firstPublishConfirmOpen && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-bp-ink/30 p-4">
+              <BlueprintCard
+                className="w-full max-w-md p-6"
+                tone="accent"
+                bg="bg-bp-paper"
+                noSnapCorners
+              >
+                <span className="border border-bp-accent px-1.5 py-0.5 font-mono text-[10px] tracking-tape text-bp-accent">
+                  ⚠ OVERWRITE LIVE SITE
+                </span>
+                <h3 className="mt-3 text-xl font-bold tracking-tight text-bp-ink">
+                  Publish over the existing site?
+                </h3>
+                <p className="mt-3 text-sm leading-relaxed text-bp-ink">
+                  <span className="font-mono font-bold">
+                    {subdomain}
+                    {DOMAIN_SUFFIX}
+                  </span>{" "}
+                  {hostingExists
+                    ? "already has a live hosted site"
+                    : "may already have a live hosted site (its hosting status couldn't be verified)"}{" "}
+                  and no AI Builder draft was found. Publishing now replaces the
+                  live <span className="font-mono font-bold">index.html</span>{" "}
+                  (and deploys this draft) instead of the previously uploaded
+                  files.
+                </p>
+                <p className="mt-2 font-mono text-[10px] leading-relaxed text-bp-inkSoft">
+                  Files removed from this draft stay online on the published
+                  site until the hosting API&apos;s cleanup runs.
+                </p>
+                <div className="mt-5 flex justify-end gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setFirstPublishConfirmOpen(false)}
+                    className="bp-btn"
+                    style={{ fontSize: 14 }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      firstPublishConfirmedRef.current = true;
+                      setFirstPublishConfirmOpen(false);
+                      void handlePublish();
+                    }}
+                    className="bp-btn bp-btn-accent font-bold"
+                    style={{ fontSize: 14 }}
+                  >
+                    Overwrite &amp; Publish
+                  </button>
+                </div>
+              </BlueprintCard>
+            </div>
+          )}
         </>
       )}
 
