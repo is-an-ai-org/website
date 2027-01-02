@@ -135,6 +135,13 @@ export default function TermsPage() {
                 </a>
                 . To report abuse, contact{" "}
                 <a
+                  href="mailto:abuse@is-an.ai"
+                  className="underline underline-offset-2 hover:text-bp-accent"
+                >
+                  abuse@is-an.ai
+                </a>
+                . For security issues, contact{" "}
+                <a
                   href="mailto:security@is-an.ai"
                   className="underline underline-offset-2 hover:text-bp-accent"
                 >

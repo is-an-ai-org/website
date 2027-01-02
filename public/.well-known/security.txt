@@ -1,0 +1,7 @@
+Contact: mailto:security@is-an.ai
+Contact: mailto:abuse@is-an.ai
+Contact: https://github.com/is-an-ai-org/is-an.ai/issues
+Expires: 2027-12-31T23:59:59.000Z
+Preferred-Languages: en, ko
+Canonical: https://is-an.ai/.well-known/security.txt
+Policy: https://is-an.ai/terms
