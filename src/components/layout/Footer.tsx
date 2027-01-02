@@ -37,7 +37,7 @@ const Footer = () => {
               {t("footer.terms")}
             </Link>
             <a
-              href="mailto:security@is-an.ai"
+              href="mailto:abuse@is-an.ai"
               className="underline hover:text-bp-accent"
               target="_blank"
             >
